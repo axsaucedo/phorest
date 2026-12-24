@@ -13,7 +13,7 @@ A phase starts with its checks, which fail, and ends when they pass. Phase 2 sta
 | 3. Main | `new`, `update`, `land` | 3, 9, 10, 13 | twins against plain git, local bare remotes, a remote that hangs, a conflict, ignored files in main's checkout |
 | 4. The screen | `wtt` without a command | 14, the look | keys through a pseudo terminal, read with `pyte`; one check per intent 1 to 12 done from the screen, the effects checked by git |
 
-**At gate 1** the orchestrator runs `wtt list --json` once on the owner's real repositories, read-only, with `GIT_OPTIONAL_LOCKS=0`, and writes down totals and times only.
+**At gate 1** the orchestrator times `wtt list --json` on generated repositories of the shape and number that spike 6 counted on the owner's. `RUN.md` forbids running the tool on his real ones, so the first real list is his.
 
 **Close.** All checks and holdouts again, a review of the whole for what can be cut, and `REPORT.md`.
 

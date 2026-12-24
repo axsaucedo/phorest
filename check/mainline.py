@@ -1044,3 +1044,34 @@ def land_signed():
     same(doc["commit"], plain_land(q))
     asked = (p / "asked").read_text().splitlines()
     assert len(asked) == 3 and all("mykey" in x for x in asked), asked
+
+
+@check("live", "the hooks pre-merge-commit and commit-msg are named when git would run them, and have not run")
+def land_hooks():
+    def named(p, *names, **kw):
+        out = wtt(p, "land", "w", "--json", **kw)
+        same(out.returncode, 0, out)
+        said = out.stderr.decode()
+        same([n in said for n in ("pre-merge-commit", "commit-msg")], [n in names for n in ("pre-merge-commit", "commit-msg")], said)
+        assert not (p / "ran").exists()
+
+    for name in ("folder", "hooksPath", "switched off", "none"):
+        p = cloned(f"land_hooks_{name.replace(' ', '_')}")
+        r = p / "r"
+        w = worktree(r, "w")
+        folder = r / ("team/hooks" if name == "hooksPath" else ".git/hooks")
+        for h in ("pre-merge-commit", "commit-msg") if name != "none" else ("pre-commit",):
+            write(folder / h, f"#!/bin/sh\necho {h} >> '{p}/ran'\n"), (folder / h).chmod(0o644 if name == "switched off" else 0o755)
+        if name == "hooksPath":
+            git(r, "config", "core.hooksPath", "team/hooks")
+        git(w, "commit", "-q", "--allow-empty", "--no-verify", "-m", "x")
+        q = twin_of(p)
+        ours = ("pre-merge-commit", "commit-msg") if name in ("folder", "hooksPath") else ()
+        named(p, *ours)
+        # The reference: these two are what a plain merge runs.
+        git(q / "r", "merge", "-q", "--no-ff", "--no-edit", "w")
+        same((p / "ran").read_text().split() if (p / "ran").exists() else [], list(ours), name)
+        if ours:
+            (p / "ran").unlink()
+            answer(p, "restore", trash(p)[0]["id"])
+            named(p)  # nothing is merged now, so no hook was passed over

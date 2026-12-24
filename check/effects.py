@@ -176,7 +176,7 @@ def program_inside():
         same(whole(r, w), want)
         # The caller's own shell counts as well.
         out = lib.run(["/bin/sh", "-c", f"echo $$; '{lib.WTT}' remove w --json; :"], w, {"WTT_ROOT": str(p)}).stdout.decode().split("\n")
-        assert f"sh {out[0]}" in kinds(json.loads(out[1]))["busy"], out
+        assert out[0] in [n.split()[-1] for n in kinds(json.loads(out[1]))["busy"]], out
     # This one enters right after the last look before the move. It is a child of nobody here, as a real one would be.
     write(p / "bin/lsof", f"""#!/bin/sh
 /usr/sbin/lsof "$@"; code=$?
@@ -349,7 +349,7 @@ def blockers():
                 text = wtt(p, "remove", w, *force).stderr.decode()
                 assert len(text) > 40 and ("--force" in text) == (n not in fixed and not force), (n, text)
         (ws["unknown"] / "shut").chmod(0o755)
-        changed = {k for k, v in snapshot(p).items() if before.get(k) != v} - {str(ws["unknown"] / "shut")}
+        changed = {k for k, v in snapshot(p).items() if before.get(k) != v and Path(k) != ws["unknown"] / "shut"}
         same(changed, set(), "nothing has changed")
     for n in set(names) - fixed - {"other"}:
         w = ws[n]

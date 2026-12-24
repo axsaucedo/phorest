@@ -167,11 +167,20 @@ fn blockers(
         None => unknown.push("which commits are only here: git rev-list failed"),
     }
     match busy {
-        Some(b) => add("busy", b.iter().map(|b| format!("{} {}", b.program, b.pid)).collect()),
+        Some(b) => add("busy", self::busy(b).names),
         None => unknown.push("which programs are in it: lsof failed"),
     }
     add("unknown", unknown.into_iter().map(str::to_string).collect());
     found
+}
+
+pub fn busy(programs: &[Busy]) -> Blocker {
+    Blocker { kind: "busy", names: programs.iter().map(|b| format!("{} {}", b.program, b.pid)).collect() }
+}
+
+/// What `--force` may pass, because the trash keeps it.
+pub fn forceable(kind: &str) -> bool {
+    ["changed", "submodule", "untracked", "ignored", "hidden", "commits", "operation"].contains(&kind)
 }
 
 /// What git has begun in this worktree and not ended.
@@ -409,7 +418,7 @@ fn panes() -> Option<Vec<Pane>> {
 }
 
 impl Programs {
-    fn inside(&self, path: &Path) -> Vec<Busy> {
+    pub fn inside(&self, path: &Path) -> Vec<Busy> {
         let folder = lsof_name(path);
         let below = |p: &String| p.strip_prefix(&folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
         let here = self.list.iter().filter(|p| p.paths.iter().any(below));

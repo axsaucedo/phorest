@@ -1,0 +1,383 @@
+//! What wtt does to a worktree: into the trash, back from it, and the purge. ADR-001 has the rules.
+//!
+//! Every step looks before it acts and leaves the worktree in its place or restorable, so a job that was cut off anywhere
+//! can be run again. The lock with our note comes first and goes last: it keeps git from forgetting the worktree.
+
+use crate::facts::{self, Blocker, Facts};
+use crate::git::{self, Note, Repo, Tree, git};
+use serde::Serialize;
+use std::ffi::{CString, OsStr};
+use std::fs::{self, File, TryLockError};
+use std::io::{Error, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const DAY: i64 = 86400;
+/// Holds commits for `git gc`, by its reflog: git does not count the private refs of a linked worktree.
+const KEPT: &str = "refs/worktree/wtt";
+const REFLOG: &str = "wtt-reflog";
+const TEMP: &str = "wtt-temp";
+
+/// One in the trash as the JSON shows it. ADR-002 calls it T.
+#[derive(Serialize)]
+pub struct Trashed {
+    pub id: String,
+    pub repo: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub time: Option<i64>,
+    pub size: Option<u64>,
+}
+
+fn trashed(repo: &Repo, at: &Path, note: &Note) -> Trashed {
+    Trashed {
+        id: git::text(at.file_name().unwrap_or_default().as_bytes()),
+        repo: repo.path.to_string_lossy().into_owned(),
+        path: note.path.clone(),
+        branch: note.branch.clone(),
+        head: note.head.clone(),
+        time: note.time,
+        size: None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Plain,
+    Force,
+    /// Only what is finished, and nothing that moved in the last day.
+    Clean,
+}
+
+/// Why nothing was removed.
+pub enum No {
+    Blocked(Vec<Blocker>),
+    Failed(String),
+}
+
+impl<T: Into<String>> From<T> for No {
+    fn from(text: T) -> No {
+        No::Failed(text.into())
+    }
+}
+
+/// What is in the way of a removal.
+pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No> {
+    let mut found = facts.blockers;
+    if mode == Mode::Clean {
+        found.extend(recent(tree));
+        if !facts.finished {
+            return Err("it is not finished any more".into());
+        }
+    }
+    let stops = |b: &Blocker| mode != Mode::Force || !facts::forceable(b.kind);
+    if found.iter().any(stops) { Err(No::Blocked(found)) } else { Ok(found) }
+}
+
+/// Did its HEAD move in the last day?
+fn recent(tree: &Tree) -> Option<Blocker> {
+    let name = match last_move(&tree.admin.as_ref()?.join("logs/HEAD")).map(|then| now() - then) {
+        Some(ago) if ago >= DAY => return None,
+        Some(ago) => format!("its HEAD moved {} hours ago", ago.max(0) / 3600),
+        None => "it is not known when its HEAD moved".to_string(),
+    };
+    Some(Blocker { kind: "recent", names: vec![name] })
+}
+
+/// The time in the last line of a reflog, or that of the file if it is older: `git gc` writes the file again.
+fn last_move(log: &Path) -> Option<i64> {
+    let changed = fs::metadata(log).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let text = git::text(&fs::read(log).ok()?);
+    let last: i64 = text.lines().last()?.split('\t').next()?.rsplit(' ').nth(1)?.parse().ok()?;
+    Some(last.min(changed.as_secs() as i64))
+}
+
+pub struct Removal {
+    pub trashed: Trashed,
+    pub forced: Vec<Blocker>,
+    /// Why the branch is still there, if it is.
+    pub branch_stays: Option<String>,
+}
+
+/// Moves the worktree at `path` to the trash. One that an earlier removal or restore left half way is put back first.
+pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> Result<Removal, No> {
+    let _alone = alone(common)?;
+    let (mut repo, mut path) = (git::open(common)?, path.to_path_buf());
+    if let Some(t) = repo.trash.iter().chain(&repo.trees).find(|t| t.path == path && t.note.is_some()) {
+        path = put_back(&repo, t)?;
+        repo = git::open(common)?;
+    }
+    let tree = repo.trees.iter().find(|t| t.path == path).ok_or("it is not there any more")?;
+    let Some(admin) = &tree.admin else { return Err("its folder is gone or holds something else".into()) };
+    let bin = repo.bin();
+    let _ = fs::create_dir(&bin);
+    if !is_folder(&bin) {
+        return Err(format!("{} is not a folder, so there is no place for the trash", bin.display()).into());
+    }
+    let refs = repo.refs();
+    let mut note = Note {
+        id: new_id(&bin, &tree.name),
+        path: path.to_str().ok_or("its path is not valid text")?.to_string(),
+        branch: tree.branch.clone(),
+        attached: tree.branch.is_some() && !tree.branch_from_operation,
+        head: tree.head.clone(),
+        tip: tree.branch.as_ref().and_then(|b| refs.branches.get(b)).cloned(),
+        time: Some(now()),
+        ..Note::default()
+    };
+    if note.attached && note.head != note.tip {
+        return Err("its branch moves right now".into());
+    }
+    let found = (fs::read_to_string(path.join(".git")), fs::read_to_string(admin.join("gitdir")));
+    let found = (found.0.map_err(|e| e.to_string())?, found.1.map_err(|e| e.to_string())?);
+    note.pointers = Some(found).filter(|p| *p != pointers(admin, &path));
+
+    run(git(&repo.dir, &["worktree", "lock", "--reason", &note.reason()]).arg(&path))?;
+    let unlock = || run(git(&repo.dir, &["worktree", "unlock"]).arg(&path));
+    let programs = facts::programs();
+    let forced = match against(facts::facts(&repo, tree, registered, programs.as_ref()), tree, mode) {
+        Ok(forced) => forced,
+        Err(no) => {
+            unlock()?;
+            return Err(no);
+        }
+    };
+    let at = bin.join(&note.id);
+    if let Err(e) = rename(&path, &at) {
+        unlock()?;
+        return Err(format!("its folder cannot be moved: {e}").into());
+    }
+    let undo = |no: No| {
+        let done = rename(&at, &path).map_err(|e| e.to_string());
+        match done.and_then(|()| point(admin, &path, &note)).and_then(|()| tidy(&path, admin)).and_then(|()| unlock()) {
+            Ok(()) => no,
+            Err(e) => format!("it could not be put back: {e}. Run wtt restore {}", note.id).into(),
+        }
+    };
+    // Whoever came in between the last look and the move is still in the folder.
+    let blocker = |kind, name: String| No::Blocked(vec![Blocker { kind, names: vec![name] }]);
+    match facts::programs().map(|p| p.inside(&at)) {
+        Some(inside) if inside.is_empty() => {}
+        Some(inside) => return Err(undo(No::Blocked(vec![facts::busy(&inside)]))),
+        None => return Err(undo(blocker("unknown", "which programs are in it: lsof failed".into()))),
+    }
+    let changed = || -> Result<(), String> {
+        point(admin, &at, &note)?;
+        keep(&at, &note)?;
+        if let Some(head) = note.head.as_ref().filter(|_| note.attached) {
+            run(&mut git(&at, &["update-ref", "--no-deref", "HEAD", head, head]))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = changed() {
+        return Err(undo(e.into()));
+    }
+
+    let half = |e: String| format!("{e}. It is half way in the trash: wtt restore {}", note.id);
+    let mut branch_stays = None;
+    if let (Some(branch), Some(tip)) = (&note.branch, &note.tip) {
+        let full = format!("refs/heads/{branch}");
+        if let Ok(log) = fs::read(common.join("logs").join(&full)) {
+            put(admin, &admin.join(REFLOG), &log).map_err(half)?;
+        }
+        let other = repo.trees.iter().find(|t| t.path != path && t.branch.as_ref() == Some(branch));
+        branch_stays = match other {
+            Some(t) => Some(format!("the branch {branch} stays, {} has it too", t.path.display())),
+            None => run(&mut git(&repo.dir, &["update-ref", "-d", &full, tip]))
+                .err()
+                .map(|e| format!("the branch {branch} stays: {e}")),
+        };
+    }
+    note.done = true;
+    put(admin, &admin.join("locked"), note.reason().as_bytes()).map_err(half)?;
+    Ok(Removal { trashed: trashed(&repo, &at, &note), forced, branch_stays })
+}
+
+/// Puts the one whose folder is now at `path` back where it was, and says where that is and on which branch.
+pub fn restore(common: &Path, path: &Path) -> Result<(PathBuf, Option<String>), String> {
+    let _alone = alone(common)?;
+    let repo = git::open(common)?;
+    let mut all = repo.trash.iter().chain(&repo.trees);
+    let tree = all.find(|t| t.path == path && t.note.is_some()).ok_or("it is not in the trash any more")?;
+    Ok((put_back(&repo, tree)?, tree.note.as_ref().and_then(|n| n.branch.clone())))
+}
+
+fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
+    let mut note = tree.note.clone().unwrap_or_default();
+    if note.purge {
+        return Err("a purge of it was cut off, so it is not whole any more. wtt trash --purge ends that".into());
+    }
+    let admin = tree.admin.as_ref().ok_or("its folder is gone or holds something else")?;
+    let to = PathBuf::from(&note.path);
+    if tree.path != to && tree.path.parent() == Some(&repo.bin()) {
+        if to.symlink_metadata().is_ok() {
+            return Err(format!("something is at {} now. Move that away, then run this again", to.display()));
+        }
+        let head = fs::read(admin.join("HEAD")).map_err(|e| e.to_string())?;
+        let attached = head.starts_with(b"ref:");
+        let refs = &repo.refs().branches;
+        if let Some(branch) = &note.branch {
+            let now = refs.get(branch);
+            if now.is_some() && now != note.tip.as_ref() && !(attached && note.tip.is_some()) {
+                let repo = repo.path.display();
+                return Err(format!(
+                    "the branch {branch} is at another commit now. Give that one another name with \
+                     git -C '{repo}' branch -m '{branch}' NEW-NAME, then run this again"
+                ));
+            }
+            let clash = |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/"));
+            if let Some(other) = refs.keys().find(clash) {
+                return Err(format!(
+                    "git cannot have the branch {branch} beside the branch {other}. Rename that one, then run this again"
+                ));
+            }
+        }
+        note.done = false;
+        put(admin, &admin.join("locked"), note.reason().as_bytes())?;
+        if let (Some(branch), Some(tip)) = (&note.branch, &note.tip) {
+            let full = format!("refs/heads/{branch}");
+            if !refs.contains_key(branch) {
+                // Without an entry of its own in the reflog, so that the old one comes back as it was.
+                run(&mut git(&repo.dir, &["-c", "core.logAllRefUpdates=false", "update-ref", &full, tip, ""]))?;
+            }
+            if let (Ok(old), false) = (fs::read(admin.join(REFLOG)), attached) {
+                let file = repo.common.join("logs").join(&full);
+                // Somebody may have made the branch again, and what they did stays behind the old entries.
+                let new = fs::read(&file).unwrap_or_default();
+                if !new.starts_with(&old) {
+                    fs::create_dir_all(file.parent().unwrap_or(&file)).map_err(|e| e.to_string())?;
+                    put(admin, &file, &[old, new].concat())?;
+                }
+            }
+            if note.attached && !attached {
+                run(&mut git(&tree.path, &["symbolic-ref", "HEAD", &full]))?;
+            }
+        }
+        fs::create_dir_all(to.parent().unwrap_or(&to))
+            .and_then(|()| rename(&tree.path, &to))
+            .map_err(|e| format!("its folder cannot be moved to {}: {e}", to.display()))?;
+    }
+    // Everything from here on is also for one that has its folder in place already.
+    let at = if tree.path.parent() == Some(&repo.bin()) { &to } else { &tree.path };
+    point(admin, at, &note)?;
+    tidy(at, admin)?;
+    run(git(&repo.dir, &["worktree", "unlock"]).arg(at))?;
+    Ok(at.clone())
+}
+
+/// Lets only one wtt at a time change a repository. The lock ends with the process, however that ends.
+fn alone(common: &Path) -> Result<File, String> {
+    let folder = File::open(common).map_err(|e| format!("{}: {e}", common.display()))?;
+    for _ in 0..300 {
+        match folder.try_lock() {
+            Ok(()) => return Ok(folder),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+            Err(TryLockError::Error(e)) => return Err(format!("{} cannot be locked: {e}", common.display())),
+        }
+    }
+    Err("another wtt is at work in this repository. Run this again when it has ended".into())
+}
+
+/// What git's two files about the place of a worktree say, when it is at `path`.
+fn pointers(admin: &Path, path: &Path) -> (String, String) {
+    (format!("gitdir: {}\n", admin.display()), format!("{}/.git\n", path.display()))
+}
+
+/// Tells git where the folder is now. `git worktree repair` does this too, but it also writes into every other folder
+/// that it takes for a worktree of this repository, and one of those may belong to another repository by now.
+fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
+    let (dot, gitdir) = match &note.pointers {
+        Some(old) if at == Path::new(&note.path) => old.clone(),
+        _ => pointers(admin, at),
+    };
+    for (file, text) in [(at.join(".git"), dot), (admin.join("gitdir"), gitdir)] {
+        // The first one is a file of the worktree, whose time must not change for nothing.
+        if fs::read(&file).ok().as_deref() != Some(text.as_bytes()) {
+            put(admin, &file, text.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives commits that only a private ref or the branch of a stopped rebase holds an entry in a reflog of the worktree.
+fn keep(at: &Path, note: &Note) -> Result<(), String> {
+    let private = ["refs/worktree", "refs/bisect", "refs/rewritten"];
+    let list = git::read(git(at, &["for-each-ref", "--format=%(objectname)"]).args(private));
+    let mut commits: Vec<String> =
+        git::text(&list.ok_or("git for-each-ref failed")?).lines().map(String::from).collect();
+    commits.extend(note.tip.clone());
+    commits.sort();
+    commits.dedup();
+    commits.retain(|c| note.head.as_ref() != Some(c));
+    for c in &commits {
+        run(&mut git(at, &["update-ref", "--create-reflog", "-m", "wtt: in the trash", KEPT, c]))?;
+    }
+    Ok(())
+}
+
+/// Takes our own files out of the worktree's git folder.
+fn tidy(at: &Path, admin: &Path) -> Result<(), String> {
+    if admin.join("logs").join(KEPT).exists() {
+        run(&mut git(at, &["update-ref", "-d", KEPT]))?;
+    }
+    for name in [REFLOG, TEMP] {
+        let _ = fs::remove_file(admin.join(name));
+    }
+    Ok(())
+}
+
+/// Writes a file in one step, so that it is never seen half written.
+fn put(admin: &Path, file: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temp = admin.join(TEMP);
+    fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, file)).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Moves a folder in one step, or not at all. Unlike rename(2) it never replaces an empty folder.
+fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| Error::from(ErrorKind::InvalidInput));
+    let (from, to) = (c(from)?, c(to)?);
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    let done =
+        unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    if done == 0 { Ok(()) } else { Err(Error::last_os_error()) }
+}
+
+fn is_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
+/// Runs a git that changes something. What it says last is the reason when it fails.
+fn run(c: &mut Command) -> Result<(), String> {
+    let o = c.output().map_err(|e| format!("git cannot be started: {e}"))?;
+    let said = git::text(&o.stderr);
+    if o.status.success() { Ok(()) } else { Err(said.lines().last().unwrap_or("git failed").to_string()) }
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The name, so that a person knows it, and the time in short, so that it is only there once.
+fn new_id(bin: &Path, name: &str) -> String {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let safe = |c: char| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' };
+    let name: String = last.chars().map(safe).skip_while(|c| "-.".contains(*c)).take(40).collect();
+    let mut n = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    loop {
+        let (mut rest, mut digits) = (n, Vec::new());
+        while rest > 0 {
+            digits.insert(0, char::from_digit((rest % 36) as u32, 36).unwrap_or('0'));
+            rest /= 36;
+        }
+        let id = format!("{}-{}", if name.is_empty() { "w" } else { &name }, String::from_iter(digits));
+        if bin.join(OsStr::new(&id)).symlink_metadata().is_err() {
+            return id;
+        }
+        n += 1;
+    }
+}

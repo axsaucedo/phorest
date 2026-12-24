@@ -64,9 +64,22 @@ A fetch has a time limit of 30 seconds and may not ask for a password. When a re
 
 ## The screen
 
-A plain list drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive, sizes last. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters, Enter leaves and goes to the worktree, `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen.
+A list in the look described below, drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive, sizes last. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters, Enter leaves and goes to the worktree, `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen.
 
 It draws on the terminal and prints only the chosen path to stdout.
+
+## The look
+
+Everything `wtt` draws for a person has phactory's purple neon look, on the screen and in the text of every command. The numbers below are copied from phactory's `src/draw.rs` and `src/look.rs` on 2026-12-24; `src/look.rs` here is their only home.
+
+- **Plain means plain.** With `--json`, when stdout is not a terminal, or when `NO_COLOR` is set and not empty, there is not one escape sequence and nothing moves. The text is the same but for the frame around it.
+- **What glows** is the line and title of the frame, the selected row, the names of what a person can act on, and the count that matters. In a ph pane (`PH_PANE` is set) it is drawn in exactly `(184, 44, 255)`, and a ground under it in `(55, 13, 77)`. ph and its shader turn those into light. We send no other colour within 10 of them.
+- **Outside of ph** the same things turn through purple `(168, 112, 255)`, blue `(0, 176, 255)` and hot pink `(255, 94, 135)` by their place, `(x + y) / 56` of a turn, on a ground of the leading purple at 30%.
+- **States of agents** keep phactory's marks and colours: `◐` working (79, 163, 255), `▲` blocked, `●` done, `○` idle (138, 138, 138), `✕` error (255, 92, 92), `?` unknown (180, 140, 255). A worktree's own state uses the same meaning: green for finished, amber for a blocker, red for an error, and nothing else is ever green, amber or red.
+- **Space.** Thin lines with round corners, a title in the line with a blank on each side, one blank between the line and the text, no blank rows. Second things are dim grey, not smaller.
+- **Motion,** on the screen only. The selection, a panel that opens and a number that changes go from where they were to where they go in 200 ms along `1 - (1 - t)^4`. The state changes at once and the drawing follows: no key waits. A working agent's mark turns. When nothing moves, nothing is drawn.
+
+A check reads the exact colours from a pseudo terminal, inside and outside of ph, and that plain output has none. How it looks is for the owner to judge.
 
 ## Left out
 

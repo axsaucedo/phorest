@@ -17,7 +17,7 @@ from pathlib import Path
 
 import lib
 from facts import edit, run_git_fails, snapshot, started
-from lib import answer, check, commit, git, kinds, listed, place, repo, same, worktree, write, wtt
+from lib import answer, cells, check, commit, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
 
 DAY = 86400
 
@@ -613,3 +613,136 @@ def only_our_reason():
         same(set(kinds(answer(p, "remove", n, "--force", code=1))), {"locked"})
     answer(p, "trash", "--purge", "--days", "0")
     assert a.exists() and b.exists() and c.exists()
+
+
+# The trash and its purge
+
+
+def note(t):
+    """The lock file that keeps what wtt knows about one in the trash."""
+    return next(f for f in (Path(t["repo"]) / ".git/worktrees").glob("*/locked") if f'"{t["id"]}"' in f.read_text())
+
+
+def age(t, days):
+    f = note(t)
+    old = f.read_text()
+    f.write_text(old.replace(f'"time":{t["time"]}', f'"time":{int(time.time() - days * DAY) - 60}'))
+    assert f.read_text() != old, old
+
+
+def purged(t):
+    """Neither the folder is left nor what git knew about it."""
+    r = Path(t["repo"])
+    listed_by_git = git(r, "worktree", "list", "--porcelain")
+    return not os.path.lexists(in_trash(t)) and t["id"] not in listed_by_git and t["path"] not in listed_by_git
+
+
+@check("live", "trash shows what it holds with its size on disk, and a purge takes what is older than it was told")
+def purge_by_age():
+    p = place("purge_by_age")
+    r, s = repo(p / "r"), repo(p / "s")
+    for n in ("a", "b", "c", "d"):
+        write(worktree(r, n) / "logs/x", n * 50_000)
+    worktree(s, "far"), worktree(r, "last")
+    ts = {n: answer(p, "remove", n, "--force")["removed"] for n in ("a", "b", "c", "d", "far")}
+    for n, days in dict(a=30, b=14, c=13, far=30).items():
+        age(ts[n], days)
+    got = answer(p, "trash")
+    same((set(got), {t["id"] for t in got["trash"]}, got["purged"]), ({"trash", "purged"}, {t["id"] for t in ts.values()}, []))
+    for t in got["trash"]:
+        blocks = subprocess.run(["/usr/bin/du", "-s", in_trash(t)], capture_output=True, env={"BLOCKSIZE": "512"}).stdout.split()[0]
+        same(t["size"], int(blocks) * 512)
+    # At the end of a removal, and only in the repository that it touched.
+    doc = answer(p, "remove", "last")
+    same({t["id"] for t in doc["purged"]}, {ts["a"]["id"], ts["b"]["id"]})
+    assert purged(ts["a"]) and purged(ts["b"]) and not purged(ts["c"]) and not purged(ts["far"])
+    same([t["id"] for t in answer(p, "trash", "--purge")["purged"]], [ts["far"]["id"]])
+    doc = answer(p, "trash", "--purge", "--days", "13")
+    same(([t["id"] for t in doc["purged"]], {t["id"] for t in doc["trash"]}), ([ts["c"]["id"]], {ts["d"]["id"], trash(p)[0]["id"]} | {t["id"] for t in trash(p)}))
+    same({t["path"] for t in doc["trash"]}, {ts["d"]["path"], str(r / ".github/worktrees/last")})
+    text = wtt(p, "trash").stdout.decode()
+    assert ts["d"]["id"] in text, text
+    same(len(answer(p, "trash", "--purge", "--days", "0")["purged"]), 2)
+    same(answer(p, "trash", "--purge", "--days", "99999999999999999999"), {"trash": [], "purged": []})
+    same(git(r, "worktree", "list").count("\n"), 0)
+    assert has_branch(r, "main") and git(r, "status", "--porcelain") == ""
+
+
+@check("live", "a purge deletes nothing outside of the trash: not through links, and nothing in there that is not ours")
+def purge_only_ours():
+    p = place("purge_only_ours")
+    r = repo(p / "r")
+    write(p / "mine/deep/x"), (p / "mine/deep").chmod(0o555)
+    w, v, m = worktree(r, "w"), worktree(r, "v"), worktree(r, "m")
+    (w / "to-folder").symlink_to(p / "mine"), (w / "to-file").symlink_to(p / "mine/deep/x")
+    write(w / "logs/shut/deep/x"), (w / "logs/shut/deep").chmod(0o555), (w / "logs/shut").chmod(0o500)
+    write(w / "none/x"), (w / "none").chmod(0)
+    (w / "none").chmod(0o700)
+    tw, tv, tm = (answer(p, "remove", n, "--force")["removed"] for n in "wvm")
+    (in_trash(tw) / "none").chmod(0)
+    bin = r / ".git/worktree-trash"
+    write(bin / "stray/x"), write(bin / "file")
+    other = worktree(r, "other", at=bin / "other")
+    # Somebody moved one away and left a link, and took one back by hand.
+    in_trash(tv).rename(p / "moved"), in_trash(tv).symlink_to(p / "moved")
+    git(r, "worktree", "move", "-f", "-f", in_trash(tm), p / "taken")
+    keep = [p / "mine", bin / "stray", other, p / "moved", p / "taken"]
+    before = [files(k) for k in keep]
+    doc = wtt(p, "trash", "--purge", "--days", "0", "--json")
+    same([t["id"] for t in json.loads(doc.stdout)["purged"]], [tw["id"]])
+    assert purged(tw)
+    same([files(k) for k in keep], before)
+    assert (bin / "file").exists()
+    same(git(p / "taken", "status", "--porcelain"), "")
+    (p / "mine/deep").chmod(0o755)
+
+    # The whole trash is a link to somewhere else.
+    s = repo(p / "s")
+    x = worktree(s, "x")
+    (p / "outside").mkdir(), (s / ".git/worktree-trash").symlink_to(p / "outside")
+    want = whole(s, x)
+    assert "error" in answer(p, "remove", "x", code=1)
+    back(want, s, x)
+    same(os.listdir(p / "outside"), [])
+
+
+@check("live", "a purge that was cut off is ended by the next one, and what it had begun is not handed back as whole")
+def purge_cut_off():
+    p = place("purge_cut_off")
+    r = repo(p / "r")
+    cut = Cut(p)
+
+    def one(name):
+        w = worktree(r, name)
+        for i in range(400):
+            write(w / f"logs/{i % 20}/{i}")
+        return w, whole(r, w), answer(p, "remove", name, "--force")["removed"]
+
+    _, _, t = one("first")
+    calls = cut(p, "trash", "--purge", "--days", "0")
+    assert purged(t)
+    at = next(i for i, c in enumerate(calls) if "worktree remove" in c) + 1
+    steps = [lambda: cut(p, "trash", "--purge", "--days", "0", at=at, when=when) for when in ("before", "after")]
+
+    def soon(wait):
+        x = subprocess.Popen([lib.WTT, "trash", "--purge", "--days", "0"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdout=subprocess.DEVNULL)
+        end = time.time() + 30
+        while x.poll() is None and time.time() < end and len(list((in_trash(t) / "logs").glob("*/*"))) > wait:
+            pass
+        x.kill(), x.wait()
+
+    steps += [lambda: soon(399), lambda: soon(200), lambda: soon(1)]
+    steps += [lambda: (in_trash(t) / ".git").unlink(), lambda: shutil.rmtree(in_trash(t))]
+    when = "before"
+    for i, step in enumerate(steps):
+        w, want, t = one(f"w{i}")
+        step(), time.sleep(0.2)
+        when = "after"
+        if not purged(t):
+            again = wtt(p, "restore", t["id"], "--json")
+            if again.returncode == 0:
+                back(want, r, w, f"step {i}: restored although a purge had begun")
+                answer(p, "remove", w, "--force")
+        answer(p, "trash", "--purge", "--days", "0")
+        same((purged(t), trash(p)), (True, []), f"step {i}")
+    same(os.listdir(r / ".git/worktree-trash"), [])

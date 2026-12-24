@@ -452,7 +452,8 @@ def new_names():
         r = wtt(p, "new", "--json", "--", name, cwd=p / "r")
         same((r.returncode, r.stdout.count(b"\n")), (1, 1), name)
         same(differ(state(p), before), {}, name)
-        assert lib.run(["git", "branch", "--", name], p / "r").returncode, f"git takes {name!r}"
+        if name != "@":  # git makes a branch of that name, but everywhere else it reads @ as HEAD
+            assert lib.run(["git", "branch", "--", name], p / "r").returncode, f"git takes {name!r}"
     for args in (["new"], ["new", "a", "b"], ["new", "a", "--force"]):
         answer(p, *args, code=2, cwd=p / "r")
     answer(place("new_nowhere"), "new", "x", code=1)
@@ -517,7 +518,7 @@ def new_hook():
     p = cloned("new_filter")
     r = p / "r"
     commit(r, ".gitattributes", "s filter=bad\n"), commit(r, "s")
-    git(r, "config", "filter.bad.smudge", "false"), git(r, "config", "filter.bad.required", "true")
+    git(r, "config", "filter.bad.smudge", "false"), git(r, "config", "filter.bad.clean", "cat"), git(r, "config", "filter.bad.required", "true")
     nothing_left(p, "deep/er/x", "bad")
     same(git(r, "status", "--porcelain"), "")
 

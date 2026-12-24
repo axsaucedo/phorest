@@ -18,12 +18,13 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
-const USAGE: [(&str, &str); 12] = [
+const USAGE: [(&str, &str); 13] = [
     ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
     ("", "--all: the main checkouts as well"),
     ("new NAME [--repo PATH]", "a worktree and a branch NAME from an up to date main"),
     ("go PART", "the path of the one that matches"),
     ("diff WORKTREE [--patch]", "what it changed since it left main"),
+    ("land WORKTREE", "merges it into main and removes it"),
     ("remove WORKTREE [--force]", "moves it to the trash and deletes its branch"),
     ("restore ID", "puts it back as it was"),
     ("clean [--yes]", "the finished ones that nothing is in the way of; --yes removes them"),
@@ -116,6 +117,7 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
         "restore" => (restore, &[], 1),
         "trash" => (trash, &["--purge", "--days"], 0),
         "new" => (mainline::new, &["--repo"], 1),
+        "land" => (mainline::land, &[], 1),
         "update" => (mainline::update, &["--repo"], 0),
         "shell" => (shell, &[], 0),
         _ => return None,
@@ -502,37 +504,46 @@ fn id_of(tree: &Tree) -> String {
     tree.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// The one that this word means. A removal that was cut off after the move is ended, one that came to its end is not begun
+/// again.
+fn to_remove<'a>(repos: &'a [Repo], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+    let mut found = exact(repos, word);
+    if found.is_empty() {
+        let held = held(repos, word);
+        let (done, half): (Vec<_>, Vec<_>) = held.iter().partition(|(_, t)| t.note.as_ref().is_some_and(|n| n.done));
+        if let ([], [.., (_, t)]) = (&half[..], &done[..]) {
+            let name = plain(&word.to_string_lossy());
+            return Err(failed(format!("{name} is in the trash already. wtt restore {} brings it back", id_of(t))));
+        }
+        found = half;
+    }
+    one(&found, word)
+}
+
+/// Says that something is in the way, and what. `force` tells whether the command takes --force.
+fn refused(no: No, text: &str, force: bool, json: bool) -> Failure {
+    let blockers = match no {
+        No::Failed(e) => return failed(format!("{text}: {}", plain(&e))),
+        No::Blocked(b) => b,
+    };
+    if !json {
+        let mut lines = vec![Line::Title("in the way".into())];
+        lines.extend(reason_rows(&blockers, true, force, To::Err));
+        look::panel(To::Err, lines, number_of(blockers.len(), "reason"));
+        return failed(text);
+    }
+    let why = reasons(&blockers, force).into_iter().map(|(kind, names, next)| format!(". {kind}: {names}{next}"));
+    Failure(1, text.to_string() + &why.collect::<String>(), json!({ "blockers": blockers }))
+}
+
 fn remove(args: &Args) -> Result<(), Failure> {
     let programs = facts::programs();
     let (repos, word) = (repos(None, true)?, &args.words[1]);
     let mode = if args.force { Mode::Force } else { Mode::Plain };
     let registered = registered(&repos);
-    let name = plain(&word.to_string_lossy());
-    let refused = |no: No| match no {
-        No::Failed(e) => failed(format!("{name} is not removed: {}", plain(&e))),
-        No::Blocked(b) => {
-            let text = format!("{name} is not removed");
-            if !args.json {
-                let mut lines = vec![Line::Title("in the way".into())];
-                lines.extend(reason_rows(&b, true, To::Err));
-                look::panel(To::Err, lines, number_of(b.len(), "reason"));
-                return failed(text);
-            }
-            let why = reasons(&b).into_iter().map(|(kind, names, next)| format!(". {kind}: {names}{next}"));
-            Failure(1, text + &why.collect::<String>(), json!({ "blockers": b }))
-        }
-    };
-    let mut found = exact(&repos, word);
-    if found.is_empty() {
-        // A removal that was cut off after the move is ended, one that came to its end is not begun again.
-        let held = held(&repos, word);
-        let (done, half): (Vec<_>, Vec<_>) = held.iter().partition(|(_, t)| t.note.as_ref().is_some_and(|n| n.done));
-        if let ([], [.., (_, t)]) = (&half[..], &done[..]) {
-            return Err(failed(format!("{name} is in the trash already. wtt restore {} brings it back", id_of(t))));
-        }
-        found = half;
-    }
-    let (repo, tree) = one(&found, word)?;
+    let text = format!("{} is not removed", plain(&word.to_string_lossy()));
+    let refused = |no| refused(no, &text, true, args.json);
+    let (repo, tree) = to_remove(&repos, word)?;
     if !repo.trash.iter().any(|t| t.path == tree.path) {
         let facts = facts::facts(repo, tree, &registered, programs.as_ref());
         effects::against(facts, tree, mode).map_err(refused)?;
@@ -552,7 +563,7 @@ fn remove(args: &Args) -> Result<(), Failure> {
     lines.extend(removed(std::slice::from_ref(&done.trashed)));
     if !done.forced.is_empty() {
         lines.push(Line::Title("with what is only there".into()));
-        lines.extend(reason_rows(&done.forced, false, To::Out));
+        lines.extend(reason_rows(&done.forced, false, true, To::Out));
     }
     lines.extend(purged_lines(&purged));
     let foot = vec![(DIM, "wtt restore ".into()), (Ink::Glow, done.trashed.id), (DIM, " brings it back".into())];
@@ -699,9 +710,9 @@ fn removed(all: &[Trashed]) -> Vec<Line> {
 }
 
 /// Each blocker with its names and with what to do about it.
-fn reasons(blockers: &[Blocker]) -> Vec<(&'static str, String, &'static str)> {
+fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'static str)> {
     // --force is no way out while something else is in the way.
-    let force = blockers.iter().all(|b| facts::forceable(b.kind));
+    let force = force && blockers.iter().all(|b| facts::forceable(b.kind));
     let one = |b: &Blocker| {
         let name = |n: &String| match b.kind {
             "commits" => n[..n.len().min(10)].to_string(),
@@ -731,14 +742,14 @@ fn reasons(blockers: &[Blocker]) -> Vec<(&'static str, String, &'static str)> {
     blockers.iter().map(one).collect()
 }
 
-fn reason_rows(blockers: &[Blocker], next: bool, to: To) -> Vec<Line> {
+fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Line> {
     let row = |(kind, names, what): (&str, String, &str)| {
         let what = what.trim_start_matches("; ");
         let mut row = vec![span(AMBER, kind), span(Ink::Text, names)];
         row.extend(next.then(|| span(DIM, what)));
         row
     };
-    let rows = reasons(blockers).into_iter().map(row).collect();
+    let rows = reasons(blockers, force).into_iter().map(row).collect();
     look::table(rows, &[], if next { &[2, 1] } else { &[1] }, to.room()).into_iter().map(Line::Row).collect()
 }
 

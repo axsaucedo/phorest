@@ -1,8 +1,11 @@
-//! Moving main forward: bringing it up to date, and branches that start from it. Main only ever fast-forwards.
+//! Moving main forward: bringing it up to date, branches that start from it, and landing them. Main only ever
+//! fast-forwards.
 
+use crate::effects::{self, Mode, No};
+use crate::facts::State;
 use crate::git::{self, Repo, Temp, Tree, git, line, read, text};
 use crate::look::{self, AMBER, DIM, Ink, Line, RED, To, plain, span};
-use crate::{Args, Failure, complain, count, facts, failed, repos, short};
+use crate::{Args, DAYS, Failure, complain, count, facts, failed, purge, purged_lines, refused, removed, repos, short};
 use serde::Serialize;
 use serde_json::json;
 use std::ffi::OsStr;
@@ -433,4 +436,161 @@ fn exclude(repo: &Repo, path: &Path) -> std::io::Result<()> {
     fs::create_dir_all(repo.common.join("info"))?;
     let newline = if had.is_empty() || had.ends_with('\n') { "" } else { "\n" };
     fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(format!("{newline}{LINE}\n").as_bytes())
+}
+
+pub fn land(args: &Args) -> Result<(), Failure> {
+    let (all, word) = (repos(None, true)?, &args.words[1]);
+    let name = plain(&word.to_string_lossy());
+    let text = format!("{name} is not landed");
+    let no = |no: No| refused(no, &text, false, args.json);
+    let registered = crate::registered(&all);
+    let (repo, tree) = crate::to_remove(&all, word)?;
+    let (common, mut path) = (&repo.common, tree.path.clone());
+    if tree.note.is_some() {
+        // A removal of it was cut off. Whole again, it tells whether it had landed before that.
+        path = effects::restore(common, &path).map_err(|e| no(e.into()))?.0;
+    }
+    // Asked before the fetch, so that a refusal changes nothing, and after it, since it can take long.
+    to_land(common, &path, &registered).map_err(no)?;
+    let fetched = fetch(repo);
+    let (now, branch, tip) = to_land(common, &path, &registered).map_err(no)?;
+    if let Some((Outcome::Unreachable, why)) = &fetched {
+        complain(&format!("goes on from the last known main. origin: {}", plain(why.as_deref().unwrap_or_default())));
+    }
+    let commit = match (tip, fetched) {
+        (_, Some((Outcome::Blocked, why))) => return Err(no(why.unwrap_or_default().into())),
+        (Some(tip), _) => Some(merge(&now, &branch, &tip).map_err(|e| no(e.into()))?),
+        (None, fetched) => {
+            let update = advance(common, String::new(), fetched);
+            if update.result.stops() {
+                let why = update.detail.unwrap_or_default();
+                return Err(no(format!("main is {}: {why}", self::word(update.result)).into()));
+            }
+            None
+        }
+    };
+
+    let done = effects::remove(common, &path, &registered, Mode::Plain).map_err(|no| match &commit {
+        None => refused(no, &format!("{name} is in main already, but it is not removed"), false, args.json),
+        Some(c) => {
+            let text = format!("{name} has landed as {}, but it is not removed", &c[..10]);
+            let mut failure = refused(no, &text, false, args.json);
+            failure.2["commit"] = json!(c);
+            failure
+        }
+    })?;
+    if let Some(why) = &done.branch_stays {
+        look::line(To::Err, &span(DIM, plain(why)));
+    }
+    let (mut purged, mut errors) = (Vec::new(), Vec::new());
+    purge(repo, DAYS, false, &mut purged, &mut errors);
+    errors.iter().for_each(|e| complain(e));
+    if args.json {
+        println!("{}", json!({ "commit": commit, "removed": done.trashed, "purged": purged }));
+        return Ok(());
+    }
+    let row = match &commit {
+        Some(c) => vec![(Ink::Glow, c[..10].to_string()), (Ink::Text, format!("  Merge branch '{}'", plain(&branch)))],
+        None => span(DIM, "it was in main already"),
+    };
+    let mut lines = vec![Line::Title("landed".into()), Line::Row(row), Line::Title("moved to the trash".into())];
+    lines.extend(removed(std::slice::from_ref(&done.trashed)));
+    lines.extend(purged_lines(&purged));
+    let main = now.refs().main.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
+    let range = format!("refs/remotes/origin/{main}..refs/heads/{main}");
+    let ahead = line(&mut git(&now.dir, &["rev-list", "--count", &range])).and_then(|n| n.parse().ok());
+    let mut foot = span(DIM, "nothing is pushed");
+    if let Some(ahead @ 1..) = ahead {
+        let ahead = (Ink::Glow, count(ahead, "commit"));
+        foot.splice(0..0, [(DIM, format!("{} is ", plain(main))), ahead, (DIM, " ahead of origin, ".into())]);
+    }
+    look::panel(To::Out, lines, foot);
+    Ok(())
+}
+
+/// The repository as it is now, the branch, and its commit if that is still to be merged. An error is why it cannot land.
+fn to_land(common: &Path, path: &Path, registered: &[&Path]) -> Result<(Repo, String, Option<String>), No> {
+    let programs = facts::programs();
+    let repo = git::open(common)?;
+    let tree = repo.trees.iter().find(|t| t.path == path).ok_or("it is not there any more")?;
+    let mut facts = facts::facts(&repo, tree, registered, programs.as_ref());
+    let state = facts.state;
+    if state != State::Merged {
+        facts.blockers.retain(|b| b.kind != "commits");
+    }
+    effects::against(facts, tree, Mode::Plain)?;
+    let branch = tree.branch.clone().unwrap_or_default();
+    let tip = repo.refs().branches.get(&branch).cloned();
+    let why = match state {
+        State::Merged => return Ok((repo, branch, None)),
+        State::New if tip.as_ref().is_some_and(|t| landed(&repo, &branch, t)) => return Ok((repo, branch, None)),
+        State::Open => return Ok((repo, branch, tip)),
+        State::New => "it has no commit of its own",
+        State::Squashed => "its work is in main already, without a merge. wtt remove takes it",
+        State::Detached => "it is on no branch",
+        State::Unknown => "it is not known which branch is main",
+        State::Main => "it is main itself",
+    };
+    Err(why.into())
+}
+
+/// Has main a merge of this commit under this name? The reflog does not tell when all of the branch came by cherry-pick,
+/// and then a landing that was cut off after the merge looks like a new branch.
+fn landed(repo: &Repo, branch: &str, tip: &str) -> bool {
+    let Some(main) = repo.refs().main.as_ref().and_then(|m| m.tips.first()) else { return false };
+    let range = format!("{tip}..{main}");
+    let log = read(&mut git(&repo.dir, &["log", "--merges", "--format=%P %s", &range])).unwrap_or_default();
+    text(&log).lines().any(|l| l.ends_with(&format!(" {tip} Merge branch '{branch}'")))
+}
+
+/// Makes the merge commit and moves main to it in one step, also when origin is ahead. Until then no file and no ref has
+/// changed.
+fn merge(repo: &Repo, branch: &str, tip: &str) -> Result<String, String> {
+    let main = repo.refs().main.as_ref().ok_or("it is not known which branch is main")?;
+    let [onto] = &main.tips[..] else {
+        return Err(format!("{} and the one of origin have diverged", main.name));
+    };
+    // With the owner's merge drivers and settings, as his own merge would. Attributes come from main, and not from the
+    // folder that git starts in: that may be on another branch, or behind origin.
+    let form = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", onto, tip];
+    let (code, out) = answer(effect(&repo.dir, &form).env("GIT_ATTR_SOURCE", onto))?;
+    let mut names = out.split('\0').filter(|n| !n.is_empty());
+    let tree = names.next().ok_or("git merge-tree gave no answer")?;
+    if code == 1 {
+        return Err(format!("it conflicts with {} in {}", main.name, names.collect::<Vec<_>>().join(", ")));
+    }
+    let message = format!("Merge branch '{branch}'");
+    let mut form = vec!["commit-tree", tree, "-p", onto, "-p", tip, "-m", &message];
+    // commit-tree does not look at this setting by itself.
+    if line(&mut effect(&repo.dir, &["config", "--type=bool", "commit.gpgSign"])).as_deref() == Some("true") {
+        form.push("-S");
+    }
+    let (_, commit) = answer(&mut effect(&repo.dir, &form))?;
+    let commit = commit.trim_end();
+    // Read again: whoever has switched branches meanwhile would get this merge on the other branch.
+    let repo = &git::open(&repo.common)?;
+    match move_main(repo, commit) {
+        (Outcome::Updated, _) => {
+            // Asked where main is checked out, since core.hooksPath may be relative. git also knows the ones in settings.
+            let holder = repo.trees.iter().find(|t| t.branch.as_ref() == Some(&main.name));
+            let at = holder.map_or(&repo.path, |t| &t.path);
+            let has = |hook: &&str| read(&mut effect(at, &["hook", "list", hook])).is_some_and(|l| !l.is_empty());
+            let hooks: Vec<&str> = ["pre-merge-commit", "commit-msg"].into_iter().filter(has).collect();
+            if !hooks.is_empty() {
+                let text = format!("not run for this merge: the {} hook", hooks.join(" hook and the "));
+                look::line(To::Err, &span(DIM, text));
+            }
+            Ok(commit.to_string())
+        }
+        (result, why) => Err(format!("main is {}: {}", word(result), why.unwrap_or_default())),
+    }
+}
+
+/// The exit code and what git prints. More than 1 is an error, 1 is an answer of merge-tree.
+fn answer(c: &mut Command) -> Result<(i32, String), String> {
+    let o = c.output().map_err(|e| format!("git does not start: {e}"))?;
+    match o.status.code() {
+        Some(code @ (0 | 1)) if !o.stdout.is_empty() => Ok((code, text(&o.stdout))),
+        _ => Err(reason(&text(&o.stderr))),
+    }
 }

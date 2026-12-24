@@ -60,7 +60,7 @@ def setup():
     for d in ("home", "tmpdir"):
         (TMP / d).mkdir(parents=True)
     (TMP / "home/.gitconfig").write_text(
-        '[init]\n defaultBranch = main\n[gc]\n auto = 0\n[protocol "file"]\n allow = always\n[advice]\n detachedHead = false\n'
+        '[init]\n defaultBranch = main\n[gc]\n auto = 0\n[maintenance]\n auto = false\n[protocol "file"]\n allow = always\n[advice]\n detachedHead = false\n'
     )
 
 

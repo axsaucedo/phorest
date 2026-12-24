@@ -517,3 +517,68 @@ def other_states():
     got = {k: (w["state"], w["finished"]) for k, w in listed(p).items()}
     want = dict(rebase="open", bisect="open", unborn="new", pick="new", detached="detached", main="main")
     same(got, {str(ws[n]): (s, False) for n, s in want.items()} | {str(u): ("unknown", False), str(d): ("detached", False)})
+
+
+# Reading writes nothing
+
+
+def snapshot(d):
+    """Every path below d with its kind, mode, time of change and content.
+
+    Only the time of an object that is already there is left out. merge-tree sets it to now when its answer holds that
+    object, also with a temporary object folder, and git has no switch for it. The content is compared.
+    """
+    out = {}
+    for top, dirs, files in os.walk(d):
+        for n in dirs + files + ["."]:
+            f = os.path.join(top, n)
+            s = os.lstat(f)
+            body = os.readlink(f) if os.path.islink(f) else open(f, "rb").read() if os.path.isfile(f) else b""
+            times = () if body and "/.git/objects/" in f else (s.st_mtime_ns, s.st_ctime_ns)
+            out[f] = (s.st_mode, times, body)
+    return out
+
+
+@check("live", "no file changes in a repository that is only listed, and no temporary file stays")
+def writes_nothing():
+    p = place("writes_nothing")
+    r = repo(p / "r")
+    git(r, "submodule", "-q", "add", repo(p / "lib"), "sub"), git(r, "commit", "-qm", "sub")
+    a, b, c = worktree(r, "a"), worktree(r, "b"), worktree(r, "c")
+    commit(a, "f"), git(r, "merge", "-q", "--squash", "a"), git(r, "commit", "-qm", "squash")
+    commit(r, "z"), commit(b, "z2")
+    git(c, "submodule", "-q", "update", "--init"), write(c / "sub/new"), write(c / "a.txt", "edit\n")
+    # Settings that make a plain status write, and an index that wants a refresh.
+    git(r, "config", "core.untrackedCache", "true"), git(r, "config", "core.fsmonitor", "true")
+    git(r, "config", "filter.lfs.clean", f"touch '{p}/r/filter-ran'; cat"), write(r / ".git/info/attributes", "a.txt filter=lfs\n")
+    for w in (r, a, b, c):
+        os.utime(w / "b.txt")
+    time.sleep(1.1)
+    before = snapshot(p)
+    got = listed(p, "--all")
+    assert got[str(a)]["state"] == "squashed" and got[str(b)]["state"] == "open", "the merge was tried"
+    wtt(p, "list")
+    after = snapshot(p)
+    same({k for k in before | after if before.get(k) != after.get(k)}, set())
+    same(os.listdir(lib.TMP / "tmpdir"), [])
+    # The reference: git left alone does write here, so there was something to see.
+    git(a, "-c", "core.fsmonitor=false", "status")
+    assert snapshot(p) != before
+
+
+@check("live", "a partial clone fetches nothing, and what cannot be told is not finished")
+def partial_clone():
+    p = place("partial_clone")
+    r = repo(p / "r")
+    git(r, "config", "uploadpack.allowFilter", "true"), git(r, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(p, "clone", "-q", "--filter=blob:none", f"file://{r}", p / "c")
+    c = p / "c"
+    w = worktree(c, "w")
+    # The work is in main, but to see that git needs the text of a file it does not have. A fetch would answer "squashed".
+    edit(w, "line 5\n", "line 5 feat\n"), edit(r, "line 15\n", "line 15 main\n"), edit(r, "line 5\n", "line 5 feat\n", "other")
+    git(c, "fetch", "-q")
+    missing = lambda: [l for l in git(c, "rev-list", "--objects", "--all", "--missing=print").split("\n") if l.startswith("?")]
+    assert missing(), "something is left to fetch"
+    before = snapshot(c), missing()
+    same(listed(p, "--repo", c)[str(w)]["state"], "open")
+    same((snapshot(c), missing()), before)

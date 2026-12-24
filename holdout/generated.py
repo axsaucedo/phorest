@@ -25,10 +25,7 @@ class Model:
         return w.kinds | ({"commits"} if w.own and not w.landed else set())
 
     def refused(self, w, *command):
-        """The refusal names what the model knows. After a restore a landed branch may have lost its proof."""
-        got = lost.kinds(self.world.wtt(*command, code=1)["blockers"])
-        true(self.kinds(w) <= got <= self.kinds(w) | ({"commits"} if w.own and w.fog else set()),
-             f"the kinds {sorted(self.kinds(w))} are named", got)
+        same(lost.kinds(self.world.wtt(*command, code=1)["blockers"]), self.kinds(w), "the kinds that are named")
 
     def into_trash(self, w, t):
         same((lib.nfc(t["path"]), t["branch"], t["head"]), (lib.nfc(w.path), w.name, w.head), "what was removed")
@@ -45,7 +42,7 @@ class Model:
             same(self.world.wtt("new", name, "--repo", self.r.path)["path"], str(path), "the path of the new worktree")
         else:
             path = self.r.wt(name)
-        self.live[name] = SimpleNamespace(name=name, path=path, kinds=set(), used=set(), own=False, landed=None, fog=False, fresh=self.full)
+        self.live[name] = SimpleNamespace(name=name, path=path, kinds=set(), used=set(), own=False, landed=None, fresh=self.full)
 
     def fill(self, w):
         kind = self.rng.choice([k for k in FILL])
@@ -93,21 +90,20 @@ class Model:
             w.landed = "squashed"
 
     def remove(self, w):
-        if self.kinds(w) or (w.fog and w.landed == "squashed"):
-            if self.kinds(w):
-                self.refused(w, "remove", w.name)
+        if self.kinds(w):
+            self.refused(w, "remove", w.name)
         else:
             self.into_trash(w, self.world.wtt("remove", w.name)["removed"])
 
     def force(self, w):
         a = self.world.wtt("remove", w.name, "--force")
-        got = lost.kinds(a["forced"])
-        true(self.kinds(w) <= got <= self.kinds(w) | ({"commits"} if w.own and w.fog else set()), "what was forced is named", got)
+        same(lost.kinds(a["forced"]), self.kinds(w), "what was forced is named")
         self.into_trash(w, a["removed"])
 
     def clean(self, w):
         may = {n for n, w in self.live.items() if w.landed and not w.kinds}
-        must = {n for n in may if not self.live[n].fog and not self.live[n].fresh}
+        # A HEAD that a new or a restore wrote to today may count as recent.
+        must = {n for n in may if not self.live[n].fresh}
         a = self.world.wtt("clean", "--yes")
         gone = {t["branch"]: t for t in a["removed"]}
         true(must <= set(gone) <= may, f"clean removes at least {must} and at most {may}", set(gone))
@@ -124,7 +120,7 @@ class Model:
         else:
             self.world.wtt("restore", i)
             self.live[w.name] = self.trash.pop(i)
-            w.fog = True
+            w.fresh = True
 
     def purge(self, w):
         a = self.world.wtt("trash", "--purge", "--days", "0")

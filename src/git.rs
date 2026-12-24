@@ -82,6 +82,8 @@ pub struct Tree {
     pub main_checkout: bool,
     /// The worktree's own git folder. None when the folder is gone or holds something else.
     pub admin: Option<PathBuf>,
+    /// The reason, which may be empty.
+    pub locked: Option<String>,
 }
 
 /// git started in `dir`. The caller's GIT_DIR, GIT_INDEX_FILE and the like would point it elsewhere, so of git's
@@ -321,6 +323,7 @@ fn tree(repo: &Repo, main_checkout: bool, entry: &[&[u8]]) -> Option<Tree> {
         head: get("HEAD").map(text).filter(|h| h.bytes().any(|b| b != b'0')),
         main_checkout,
         admin,
+        locked: get("locked").map(text),
         path,
     })
 }

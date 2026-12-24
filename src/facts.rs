@@ -2,7 +2,10 @@
 
 use crate::git::{CACHES, Repo, Tree, git, line, merged_tree, read, text};
 use serde::Serialize;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// One worktree as `wtt list --json` shows it. ADR-002 calls it W. What could not be found out is None.
@@ -22,6 +25,14 @@ pub struct Facts {
     pub changed: Option<usize>,
     pub untracked: Option<usize>,
     pub ignored: Option<usize>,
+    pub blockers: Vec<Blocker>,
+}
+
+/// A reason not to remove a worktree, with what would be lost or what is in the way. ADR-001 lists the kinds.
+#[derive(Serialize)]
+pub struct Blocker {
+    pub kind: &'static str,
+    pub names: Vec<String>,
 }
 
 /// ADR-002 says what each one means.
@@ -43,7 +54,9 @@ impl State {
     }
 }
 
-pub fn facts(repo: &Repo, tree: &Tree) -> Facts {
+/// Everything about one worktree, read now. `registered` are the paths of all worktrees we know of. What removes a
+/// worktree asks this function too, so that the list and the removal cannot disagree.
+pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path]) -> Facts {
     let head = tree.head.as_deref();
     // With a diverged main the numbers are those against the local one.
     let main = repo.refs().main.as_ref().and_then(|m| m.tips.first());
@@ -52,6 +65,7 @@ pub fn facts(repo: &Repo, tree: &Tree) -> Facts {
     let status = tree.admin.as_ref().and_then(|_| status(&tree.path));
     let count = |f: fn(&Status) -> &Vec<String>| status.as_ref().filter(|s| s.whole).map(|s| f(s).len());
     let state = state(repo, tree);
+    let blockers = blockers(repo, tree, registered, state, status.as_ref());
     Facts {
         repo: repo.path.to_string_lossy().into_owned(),
         name: tree.name.clone(),
@@ -67,7 +81,122 @@ pub fn facts(repo: &Repo, tree: &Tree) -> Facts {
         changed: count(|s| &s.changed),
         untracked: count(|s| &s.untracked),
         ignored: count(|s| &s.ignored),
+        blockers,
     }
+}
+
+fn blockers(repo: &Repo, tree: &Tree, registered: &[&Path], state: State, status: Option<&Status>) -> Vec<Blocker> {
+    let mut found: Vec<Blocker> = Vec::new();
+    let mut unknown = Vec::new();
+    let mut add = |kind, names: Vec<String>| {
+        if !names.is_empty() {
+            found.push(Blocker { kind, names });
+        }
+    };
+    let here = tree.path.to_string_lossy().into_owned();
+    let refs = repo.refs();
+
+    let is_main = refs.main.as_ref().is_some_and(|m| tree.branch.as_ref() == Some(&m.name));
+    if tree.main_checkout || is_main {
+        add("main", vec![if is_main { tree.branch.clone().unwrap_or_default() } else { here.clone() }]);
+    }
+    let reason = |r: &String| if r.is_empty() { "no reason given".to_string() } else { r.clone() };
+    add("locked", tree.locked.iter().map(reason).collect());
+    let inside = registered.iter().filter(|p| p.starts_with(&tree.path) && **p != tree.path);
+    add("nested", inside.map(|p| p.to_string_lossy().into_owned()).collect());
+
+    if let Some(admin) = &tree.admin {
+        let disk = |p: &Path| fs::metadata(p).ok().map(|m| m.dev());
+        match disk(&tree.path).zip(disk(&repo.common)) {
+            Some((a, b)) if a != b => add("other-disk", vec![here]),
+            Some(_) => {}
+            None => unknown.push("which disk it is on"),
+        }
+        add("operation", operations(admin));
+        if let Some(s) = status {
+            add("changed", s.changed.clone());
+            add("untracked", s.untracked.clone());
+            add("ignored", s.ignored.clone());
+        }
+        if !status.is_some_and(|s| s.whole) {
+            unknown.push("which files changed: git status failed or could not open a folder");
+        }
+        match index(&tree.path) {
+            Some((hidden, submodules)) => {
+                add("hidden", hidden);
+                add("submodule", submodules);
+            }
+            None => unknown.push("which files are hidden: git ls-files failed"),
+        }
+    } else {
+        add("missing", vec![here]);
+    }
+    match only_here(repo, tree, state) {
+        Some(commits) => add("commits", commits),
+        None => unknown.push("which commits are only here: git rev-list failed"),
+    }
+    add("unknown", unknown.into_iter().map(str::to_string).collect());
+    found
+}
+
+/// What git has begun in this worktree and not ended.
+fn operations(admin: &Path) -> Vec<String> {
+    let todo = fs::read_to_string(admin.join("sequencer/todo")).unwrap_or_default();
+    let has = |f: &str| admin.join(f).exists();
+    let all = [
+        ("rebase", has("rebase-merge") || (has("rebase-apply") && !has("rebase-apply/applying"))),
+        ("am", has("rebase-apply/applying")),
+        ("merge", has("MERGE_HEAD")),
+        // Between two of several commits there is only the list of what is left to do.
+        ("cherry-pick", has("CHERRY_PICK_HEAD") || todo.starts_with("pick")),
+        ("revert", has("REVERT_HEAD") || todo.starts_with("revert")),
+        ("bisect", has("BISECT_LOG")),
+    ];
+    all.iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string()).collect()
+}
+
+/// The files that git was told not to look at and that are on disk, and the submodules that are set up.
+fn index(path: &Path) -> Option<(Vec<String>, Vec<String>)> {
+    let list = read(&mut git(path, &["ls-files", "-v", "-s", "-z"]))?;
+    let (mut hidden, mut submodules) = (Vec::new(), Vec::new());
+    for e in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // "H 100644 HASH 0<tab>NAME". A small letter means assume-unchanged, an S skip-worktree.
+        let tab = e.iter().position(|b| *b == b'\t')?;
+        let name = &e[tab + 1..];
+        let file = path.join(OsStr::from_bytes(name));
+        if e[2..].starts_with(b"160000") && file.join(".git").exists() {
+            submodules.push(text(name));
+        } else if (e[0].is_ascii_lowercase() || e[0] == b'S') && file.symlink_metadata().is_ok() {
+            hidden.push(text(name));
+        }
+    }
+    Some((hidden, submodules))
+}
+
+/// The commits that go when this worktree and its branch go: those of HEAD, of the branch, and of the refs that belong
+/// to the worktree alone, without those of another local branch, a tag or origin's main.
+fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
+    let refs = repo.refs();
+    let branch = tree.branch.as_ref().filter(|b| refs.branches.contains_key(*b));
+    let mut args = vec!["rev-list".to_string()];
+    args.extend(tree.head.clone());
+    args.extend(branch.map(|b| format!("refs/heads/{b}")));
+    let dir = if tree.admin.is_some() {
+        args.extend(["worktree", "bisect", "rewritten"].map(|r| format!("--glob=refs/{r}")));
+        &tree.path
+    } else if args.len() == 1 {
+        return Some(Vec::new());
+    } else {
+        &repo.dir
+    };
+    args.push("--not".into());
+    // The branch of a main checkout stays, and the work of a finished one is in main.
+    if !(tree.main_checkout || state == State::Main || state.finished()) {
+        args.extend(branch.map(|b| format!("--exclude={b}")));
+    }
+    args.extend(["--branches".into(), "--tags".into()]);
+    args.extend(refs.main.as_ref().filter(|m| m.on_origin).map(|m| format!("refs/remotes/origin/{}", m.name)));
+    read(&mut git(dir, &args)).map(|o| text(&o).lines().map(str::to_string).collect())
 }
 
 fn state(repo: &Repo, tree: &Tree) -> State {

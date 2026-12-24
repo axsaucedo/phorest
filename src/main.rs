@@ -6,7 +6,7 @@ mod git;
 use git::Repo;
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env, process};
 
 const USAGE: &str = "\
@@ -139,7 +139,9 @@ fn list(args: &Args) -> Result<(), Failure> {
     let repos = repos(args.repo.as_ref(), args.all)?;
     let trees: Vec<_> = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t))).collect();
     let trees: Vec<_> = trees.into_iter().filter(|(_, t)| args.all || !t.main_checkout).collect();
-    let all = git::parallel(&trees, |(r, t)| facts::facts(r, t));
+    let registered = repos.iter().flat_map(|r| &r.trees).filter(|t| !t.main_checkout);
+    let registered: Vec<&Path> = registered.map(|t| t.path.as_path()).collect();
+    let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered));
     if args.json {
         println!("{}", json!({ "worktrees": all }));
         return Ok(());

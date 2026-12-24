@@ -1,6 +1,6 @@
 # ADR-001: what may never be lost
 
-Status: proposed.
+Status: approved.
 
 **The rule: nothing that exists only in a worktree goes away without being named first, and whatever goes away can be brought back for 14 days.**
 
@@ -13,32 +13,36 @@ Before a removal the tool looks for these. Each one found is a **blocker**, with
 | Kind | What | Can `--force` pass it? |
 |---|---|---|
 | `changed` | tracked files edited, staged, deleted or in conflict; a submodule that moved or is dirty | yes |
+| `submodule` | a submodule that is set up here, with its path: its own ignored files and unpushed commits show nowhere else | yes |
 | `untracked` | files git does not know | yes |
 | `ignored` | ignored files and folders that are not a known cache | yes |
 | `hidden` | files flagged `skip-worktree` or `assume-unchanged` that are on disk | yes |
-| `commits` | commits that no other branch, remote branch or tag has, unless the branch is finished | yes |
+| `commits` | commits that no other local branch, no tag and not `origin`'s main has, unless the branch is finished. Other remote branches do not count, since the local copy of one stays after it is deleted there | yes |
 | `operation` | a rebase, merge, cherry-pick, revert or bisect in progress | yes |
 | `busy` | a program of this user has its folder or an open file in it, the caller's own shell included | no |
 | `locked` | the owner locked it | no |
 | `nested` | another registered worktree lies inside it | no |
 | `main` | it is the main checkout, or the branch is main | no |
+| `other-disk` | it is not on the disk of the git folder, so it cannot be moved in one step | no |
 | `missing` | the folder is gone, or something else is there now | no |
 | `unknown` | a question above got no answer, for example `lsof` failed | no |
+| `recent` | only for `clean`: the reflog of its HEAD changed in the last 24 hours, so an agent we cannot see may be between two commits | not asked by `remove` |
 
-**Known caches** are folders, not links, that git ignores and that are named `target`, `node_modules`, `.venv` or `__pycache__`. They do not block. Everything else ignored counts as data. Nested files with these names inside another ignored folder do not matter: the outer folder is what is named.
+**Known caches** are folders, not links, that git ignores and that are named `target`, `node_modules`, `.venv` or `__pycache__`. They do not block. Everything else ignored counts as data. A `.venv` counts too when what ignores it is its own `.gitignore` with `*`. Such a folder inside another ignored folder does not matter: the outer folder is what is named.
 
 ## What a removal does
 
-It never deletes. It moves the whole folder, caches included, into the trash and deletes the branch name. The trashed worktree stays registered with git, so `git gc` keeps its index, its commits and its reflog ([spike 4](../research/spikes/04-trash.md)).
+It never deletes. It moves the whole folder, caches included, into the trash, `worktree-trash/ID` in the common git folder, and deletes the branch name. What `--force` passed is named in the answer. The trashed worktree stays registered with git, so `git gc` keeps its index, its commits and its reflog ([spike 4](../research/spikes/04-trash.md)).
 
 - Checks run again right before the move, and the look for programs runs once more after it. If somebody came in between, the worktree goes back.
 - The branch is deleted only if it still points at the commit that was checked.
 - Every step can be stopped and run again. A process that dies leaves the worktree either where it was or restorable.
-- A restore gives back files, modes, links, times, index, HEAD, branch and an operation in progress, identical. It overwrites nothing: if the path or the branch name is taken, it refuses.
+- **Trash is a worktree with our lock reason whose folder lies in `worktree-trash/`.** One with our reason anywhere else is a removal or restore that was cut off. It is live: it is listed, and the next `remove` or `restore` of it finishes the job.
+- A restore gives back files, modes, links, times, index, HEAD, branch and an operation in progress, identical. It overwrites nothing: if the path is taken, or the branch name by another commit, it refuses.
 
 ## What is deleted for good
 
-Only a purge deletes. It takes trash older than 14 days, and it runs at the end of `remove`, `clean` and `land`, or when asked. It says what it purged. Until then the tool shows how much disk the trash holds.
+Only a purge deletes, and only inside `worktree-trash/`. It takes trash older than 14 days and runs at the end of `remove`, `clean` and `land` in the repositories they touched. `wtt trash --purge` does it in every repository, and `--days N` there sets another age, 0 for everything. It says what it purged. Until then the tool shows how much disk the trash holds.
 
 ## Landing and updating
 

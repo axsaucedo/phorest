@@ -251,8 +251,8 @@ class Repo:
 
     def everything(self):
         """The whole repository, to show that a refusal changed nothing."""
-        listed = self.registered()
-        return {"refs": self.refs(), "worktrees": listed, "HEAD": self.git("symbolic-ref", "-q", "HEAD", ok=False),
+        listed, logs = self.registered(), self.path / ".git/logs/refs/heads"
+        return {"refs": self.refs(), "worktrees": listed, "reflogs": {str(p.relative_to(logs)): p.read_text() for p in logs.rglob("*") if p.is_file()}, "HEAD": self.git("symbolic-ref", "-q", "HEAD", ok=False),
                 **{p: self.state(p) for p in listed}}
 
 def put(path, text):

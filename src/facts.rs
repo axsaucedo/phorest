@@ -266,6 +266,15 @@ fn state(repo: &Repo, tree: &Tree) -> State {
 /// The commit and the message of each entry, newest first. The file expires, so what is missing proves nothing.
 fn reflog(repo: &Repo, branch: &str) -> Vec<(String, String)> {
     let full = format!("refs/heads/{branch}");
+    if let Ok(log) = fs::read(repo.common.join("logs").join(&full)) {
+        // "OLD NEW NAME <MAIL> TIME ZONE<tab>MESSAGE", where the tab may be missing if there is no message.
+        let entry = |l: &str| {
+            let (who, message) = l.split_once('\t').unwrap_or((l, ""));
+            Some((who.split(' ').nth(1)?.to_string(), message.to_string()))
+        };
+        return text(&log).lines().rev().filter_map(entry).collect();
+    }
+    // git may keep reflogs in another form than files.
     let log = read(&mut git(&repo.dir, &["reflog", "show", "--format=%H %gs", &full, "--"])).unwrap_or_default();
     text(&log).lines().filter_map(|l| l.split_once(' ')).map(|(c, m)| (c.to_string(), m.to_string())).collect()
 }

@@ -567,6 +567,8 @@ fn merge(repo: &Repo, branch: &str, tip: &str) -> Result<String, String> {
     }
     let (_, commit) = answer(&mut effect(&repo.dir, &form))?;
     let commit = commit.trim_end();
+    // Read again: whoever has switched branches meanwhile would get this merge on the other branch.
+    let repo = &git::open(&repo.common)?;
     match move_main(repo, commit) {
         (Outcome::Updated, _) => {
             // Asked where main is checked out, since core.hooksPath may be relative. git also knows the ones in settings.

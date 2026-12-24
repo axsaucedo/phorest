@@ -265,3 +265,65 @@ def ahead_behind():
         same(g["committed"], int(git(x, "cat-file", "commit", "HEAD").split("committer ")[1].split("\n")[0].split()[2]), x.name)
     same((got[str(w)]["ahead"], got[str(w)]["behind"], got[str(w)]["committed"]), (3, 2, 1700000002))
     same([got[str(u)][k] for k in ("ahead", "behind", "committed")], [None] * 3, "no commit yet")
+
+
+def origin_of(p, r, name="origin.git"):
+    git(p, "clone", "-q", "--bare", r, p / name)
+    git(r, "remote", "add", "origin", p / name)
+    git(r, "fetch", "-q")
+
+
+@check("live", "main is what origin/HEAD names if that resolves, else main, else master, else unknown")
+def which_main():
+    p = place("which_main")
+    want = {}
+
+    def case(r, main):
+        # main and the other candidate differ in length, so the count behind tells which one was asked.
+        w = worktree(r, r.name, "-b", "feat", start=git(r, "rev-list", "--max-parents=0", main or "HEAD"))
+        commit(w, "f1"), commit(w, "f2")
+        want[str(w)] = (2, len(git(r, "log", "--format=%H", main).split()) - 1) if main else (None, None)
+
+    src = repo(p / "src", "trunk")
+    commit(src, "t")
+    git(p, "clone", "-q", src, p / "cloned")
+    git(p / "cloned", "checkout", "-q", "-b", "main", "HEAD~")
+    for i in range(3):
+        commit(p / "cloned", f"m{i}")
+    case(p / "cloned", "refs/remotes/origin/trunk")
+
+    r = repo(p / "stale")
+    origin_of(p, r)
+    git(r, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/away")
+    commit(r, "m1")
+    case(r, "refs/heads/main")
+
+    r = repo(p / "old", "master")
+    commit(r, "m1"), commit(r, "m2")
+    case(r, "refs/heads/master")
+
+    r = repo(p / "both")
+    git(r, "branch", "master"), commit(r, "m1")
+    case(r, "refs/heads/main")
+
+    r = repo(p / "tagged")
+    git(r, "tag", "main"), git(r, "tag", "feat"), commit(r, "m1")
+    case(r, "refs/heads/main")
+
+    case(repo(p / "none", "trunk"), None)
+    same({k: (w["ahead"], w["behind"]) for k, w in listed(p).items()}, want)
+
+
+@check("live", "of the local main and that of origin the one that is ahead is asked")
+def main_ahead():
+    p = place("main_ahead")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    commit(r, "m1"), commit(r, "m2")
+    origin_of(p, r)
+    same(listed(p)[str(w)]["behind"], 2, "the same")
+    git(r, "reset", "-q", "--hard", "HEAD~2")
+    same(len(git(w, "log", "--format=%H", "HEAD..origin/main").split()), 2)
+    same(listed(p)[str(w)]["behind"], 2, "local main lags")
+    git(r, "reset", "-q", "--hard", "origin/main"), commit(r, "m3")
+    same(listed(p)[str(w)]["behind"], 3, "origin lags")

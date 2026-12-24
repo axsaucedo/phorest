@@ -570,6 +570,26 @@ exec /usr/bin/git "$@"
     same(git(r, "rev-parse", "refs/heads/v"), new)
 
 
+@check("live", "two wtt at once on one repository wait for each other, and a worktree goes only once")
+def two_at_once():
+    p = place("two_at_once")
+    r = repo(p / "r")
+    a, b = full(r, "a")[0], full(r, "b")[0]
+    without_private_ref(a), without_private_ref(b)
+    want = {str(w): whole(r, w) for w in (a, b)}
+    start = lambda *args: subprocess.Popen([lib.WTT, *args, "--json"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdout=subprocess.PIPE)
+    done = [(x.communicate()[0], x.returncode) for x in [start("remove", n, "--force") for n in ("a", "a")]]
+    same(sorted(code for _, code in done), [0, 1], done)
+    answer(p, "restore", trash(p)[0]["id"])
+    done = [(json.loads(x.communicate()[0]), x.returncode) for x in [start("remove", n, "--force") for n in ("a", "b")]]
+    same([code for _, code in done], [0, 0], done)
+    same({t["path"] for t in trash(p)}, set(want))
+    done = [x.communicate() and x.returncode for x in [start("restore", d["removed"]["id"]) for d, _ in done]]
+    same(done, [0, 0])
+    for w in (a, b):
+        back(want[str(w)], r, w, w.name)
+
+
 # Forms of use
 
 
@@ -932,6 +952,7 @@ def nothing_lost():
 
     first, n = int(os.environ.get("SEED", time.time())), int(os.environ.get("SEQUENCES", 25))
     print(f"     nothing_lost: SEED={first} SEQUENCES={n}", flush=True)
+    repo(place("nothing_lost") / "r")  # makes the template that the two threads copy
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(sequence, range(first, first + n)))
 
@@ -966,7 +987,7 @@ def look_effects():
     id = trash(p)[0]["id"]
     assert id in text(out, NEON), "the id is what one acts on"
     assert id in text(drawn("trash"), NEON)
-    assert str(busy) in "".join(c[0] for l in drawn("restore", id) for c in l)
+    assert "dirty" in text(drawn("restore", id), NEON), "what one can go to again"
     for args in (["remove", "dirty"], ["clean"], ["remove", "dirty", "--force"], ["trash"], ["trash", "--purge", "--days", "0"], ["clean", "--yes"], ["restore", "x"]):
         piped = wtt(p, *args, env=ph)
         assert piped.stdout + piped.stderr and b"\x1b" not in piped.stdout + piped.stderr, args

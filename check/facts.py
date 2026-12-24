@@ -327,3 +327,193 @@ def main_ahead():
     same(listed(p)[str(w)]["behind"], 2, "local main lags")
     git(r, "reset", "-q", "--hard", "origin/main"), commit(r, "m3")
     same(listed(p)[str(w)]["behind"], 3, "origin lags")
+
+
+# State
+
+
+def edit(d, old, new, message="edit"):
+    return commit(d, "a.txt", (d / "a.txt").read_text().replace(old, new), message)
+
+
+HISTORIES = []
+
+
+def history(state, name, work=2):
+    """A repository with a branch feat of that many commits, made from main. The function goes on from there, on main."""
+
+    def add(f):
+        HISTORIES.append((state, name, work, f))
+        return f
+
+    return add
+
+
+def on_feat(r, f):
+    git(r, "checkout", "-q", "feat")
+    f()
+    git(r, "checkout", "-q", "main")
+
+
+def squash(r):
+    git(r, "merge", "-q", "--squash", "feat")
+    git(r, "commit", "-qm", "squash")
+
+
+def merge(r):
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "feat")
+
+
+# The histories of spike 2. "Taken back" and "changed again" are where the simple questions to git go wrong.
+@history("merged", "merge commit")
+def _(r): merge(r)
+@history("merged", "fast-forward")
+def _(r): git(r, "merge", "-q", "--ff-only", "feat")
+@history("squashed", "squash")
+def _(r): squash(r)
+@history("squashed", "squash, main moved on")
+def _(r): squash(r), commit(r, "z.txt")
+@history("open", "squash, same lines changed again")
+def _(r): squash(r), edit(r, "line 5 feat\n", "line 5 later\n")
+@history("squashed", "rebase merge")
+def _(r): commit(r, "z.txt"), git(r, "cherry-pick", "main..feat")
+@history("open", "rebase merge, same lines changed again")
+def _(r): commit(r, "z.txt"), git(r, "cherry-pick", "main..feat"), edit(r, "line 5 feat\n", "line 5 later\n")
+@history("open", "one of two picked")
+def _(r): git(r, "cherry-pick", "feat~1")
+@history("open", "not merged")
+def _(r): commit(r, "z.txt")
+@history("open", "squash, then more work")
+def _(r): squash(r), on_feat(r, lambda: commit(r, "g.txt"))
+@history("open", "squash taken back")
+def _(r): squash(r), git(r, "revert", "--no-edit", "HEAD")
+@history("merged", "merge commit taken back")
+def _(r): merge(r), git(r, "revert", "--no-edit", "-m1", "HEAD")
+@history("merged", "fast-forward taken back")
+def _(r): git(r, "merge", "-q", "--ff-only", "feat"), git(r, "revert", "--no-edit", "feat~2..feat")
+@history("new", "new branch", 0)
+def _(r): pass
+@history("new", "new branch, main moved on", 0)
+def _(r): commit(r, "z.txt")
+@history("new", "new branch, moved to a later main", 0)
+def _(r): commit(r, "z.txt"), on_feat(r, lambda: git(r, "merge", "-q", "--ff-only", "main"))
+@history("open", "only an empty commit", 0)
+def _(r): on_feat(r, lambda: git(r, "commit", "-q", "--allow-empty", "-m", "note"))
+@history("open", "work taken back on the branch")
+def _(r): on_feat(r, lambda: git(r, "revert", "--no-edit", "feat~2..feat"))
+@history("squashed", "same change made on main", 1)
+def _(r): edit(r, "line 5\n", "line 5 feat\n", "other"), commit(r, "z.txt")
+@history("open", "conflict with main", 1)
+def _(r): edit(r, "line 5\n", "line 5 other\n")
+@history("open", "no shared history", 0)
+def _(r): git(r, "checkout", "-q", "--orphan", "lone"), commit(r, "a.txt", "alone\n"), git(r, "branch", "-qM", "feat"), git(r, "checkout", "-q", "main")
+@history("squashed", "both only delete", 0)
+def _(r): on_feat(r, lambda: edit(r, "line 5\n", "")), edit(r, "line 5\n", "", "other"), commit(r, "z.txt")
+@history("open", "main reset after the merge")
+def _(r): merge(r), git(r, "reset", "-q", "--hard", "HEAD~")
+@history("open", "squash took a part")
+def _(r): squash(r), git(r, "rm", "-q", "f.txt"), git(r, "commit", "-qm", "drop"), commit(r, "z.txt")
+@history("merged", "merge commit, same lines changed again")
+def _(r): merge(r), edit(r, "line 5 feat\n", "line 5 later\n")
+@history("open", "rebase merge taken back")
+def _(r): commit(r, "z.txt"), git(r, "cherry-pick", "main..feat"), git(r, "revert", "--no-edit", "HEAD~2..HEAD")
+@history("squashed", "main merged into the branch, then squash")
+def _(r): commit(r, "z.txt"), on_feat(r, lambda: git(r, "merge", "-q", "--no-edit", "main")), squash(r)
+@history("merged", "rebased, then fast-forward")
+def _(r): commit(r, "z.txt"), on_feat(r, lambda: git(r, "rebase", "-q", "main")), git(r, "merge", "-q", "--ff-only", "feat")
+@history("open", "made from unmerged work, only its own commit picked", 0)
+def _(r):
+    git(r, "checkout", "-q", "-b", "parent"), edit(r, "line 5\n", "line 5 parent\n"), git(r, "branch", "-qD", "feat")
+    git(r, "checkout", "-q", "-b", "feat"), commit(r, "own.txt"), git(r, "branch", "-qD", "parent")
+    git(r, "checkout", "-q", "main"), git(r, "cherry-pick", "feat")
+@history("open", "a merge driver keeps main's side", 1)
+def _(r):
+    git(r, "config", "merge.ours.driver", "true"), write(r / ".git/info/attributes", "a.txt merge=ours\n"), edit(r, "line 15\n", "line 15 main\n")
+@history("new", "made from a merged branch", 0)
+def _(r):
+    git(r, "checkout", "-q", "-b", "parent"), commit(r, "p.txt"), git(r, "checkout", "-q", "main"), git(r, "merge", "-q", "--no-ff", "--no-edit", "parent")
+    git(r, "branch", "-qD", "feat"), git(r, "branch", "feat", "parent")
+@history("squashed", "renamed after the work")
+def _(r): git(r, "branch", "-m", "feat", "x"), git(r, "branch", "-m", "x", "feat"), squash(r)
+@history("open", "squash, but the reflog is gone")
+def _(r): squash(r), (r / ".git/logs/refs/heads/feat").unlink()
+@history("new", "merged, but the reflog is gone")
+def _(r): merge(r), (r / ".git/logs/refs/heads/feat").unlink()
+
+
+@check("live", "the state is right for every history of spike 2")
+def histories():
+    p = place("histories")
+    base = {}
+    for work in (0, 1, 2):
+        r = base[work] = repo(p / f"base{work}")
+        git(r, "checkout", "-q", "-b", "feat")
+        if work:
+            edit(r, "line 5\n", "line 5 feat\n")
+        if work > 1:
+            commit(r, "f.txt", "feature\n")
+        git(r, "checkout", "-q", "main")
+    want = {}
+    for i, (state, name, work, f) in enumerate(HISTORIES):
+        r = p / f"h{i:02} {name}"
+        shutil.copytree(base[work], r)
+        f(r)
+        w = worktree(r, "w", "-q", start="feat")
+        want[str(w)] = (name, state, state in ("merged", "squashed"))
+        # The reference: a merged tip is among main's commits. For a squash main has the branch's text in every file it touched.
+        tip, start = git(r, "rev-parse", "refs/heads/feat"), git(r, "rev-list", "--max-parents=0", "main")
+        assert (tip in git(r, "log", "--format=%H", "main").split()) == (state in ("merged", "new")), name
+        if state == "squashed":
+            for f in git(r, "diff", "--name-only", start, tip).split():
+                same(git(r, "show", f"main:{f}", ok=False), git(r, "show", f"{tip}:{f}", ok=False), name)
+    got = {k: (want[k][0], w["state"], w["finished"]) for k, w in listed(p).items()}
+    wrong = {k: (got[k], want[k]) for k in want if got[k] != want[k]}
+    assert not wrong, wrong
+
+
+@check("live", "with a diverged main both must hold the work")
+def diverged():
+    p = place("diverged")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n) for n in ("both", "here", "there", "mixed", "fresh")}
+    for n, w in ws.items():
+        n != "fresh" and commit(w, n)
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "both")
+    origin_of(p, r)
+    git(p, "clone", "-q", p / "origin.git", p / "far")
+    git(p / "far", "fetch", "-q", r, "there", "mixed")
+    git(p / "far", "merge", "-q", "--no-edit", "--no-ff", git(r, "rev-parse", "there"))
+    git(p / "far", "merge", "-q", "--squash", git(r, "rev-parse", "mixed")), git(p / "far", "commit", "-qm", "squash")
+    git(p / "far", "push", "-q")
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "here"), git(r, "merge", "-q", "--no-ff", "--no-edit", "mixed")
+    git(r, "fetch", "-q")
+    both = [set(git(r, "log", "--format=%H", m).split()) for m in ("main", "origin/main")]
+    assert both[0] - both[1] and both[1] - both[0], "they have diverged"
+    got = listed(p, "--repo", r)
+    same({n: got[str(w)]["state"] for n, w in ws.items()},
+         {"both": "merged", "here": "open", "there": "open", "mixed": "squashed", "fresh": "new"})
+    # Once local main only lags behind, origin's answer is enough.
+    git(r, "reset", "-q", "--hard", "HEAD~2")
+    got = listed(p, "--repo", r)
+    same({n: got[str(ws[n])]["state"] for n in ("here", "there", "mixed")}, {"here": "open", "there": "merged", "mixed": "squashed"})
+
+
+@check("rule", "main, detached, unknown, and open while a rebase or a bisect runs")
+def other_states():
+    p = place("other_states")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n) for n in ("rebase", "bisect", "unborn", "pick")}
+    ws["detached"] = worktree(r, "detached", "--detach")
+    for n in ("rebase", "bisect"):
+        commit(ws[n], "1-" + n), commit(ws[n], "2-" + n)
+        git(r, "merge", "-q", "--no-ff", "--no-edit", n)
+    git(ws["rebase"], "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False)
+    git(ws["bisect"], "bisect", "start", "HEAD", "HEAD~2")
+    git(ws["unborn"], "checkout", "-q", "--orphan", "fresh")
+    git(r, "checkout", "-q", "--detach")
+    ws["main"] = worktree(r, "main", "-q", start="main")
+    s = repo(p / "s", "trunk")
+    u, d = worktree(s, "u"), worktree(s, "d", "--detach")
+    got = {k: (w["state"], w["finished"]) for k, w in listed(p).items()}
+    want = dict(rebase="open", bisect="open", unborn="new", pick="new", detached="detached", main="main")
+    same(got, {str(ws[n]): (s, False) for n, s in want.items()} | {str(u): ("unknown", False), str(d): ("detached", False)})

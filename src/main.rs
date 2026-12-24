@@ -17,13 +17,14 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
-const USAGE: [(&str, &str); 9] = [
+const USAGE: [(&str, &str); 10] = [
     ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
     ("", "--all: the main checkouts as well"),
     ("go PART", "the path of the one that matches"),
     ("diff WORKTREE [--patch]", "what it changed since it left main"),
     ("remove WORKTREE [--force]", "moves it to the trash and deletes its branch"),
     ("restore ID", "puts it back as it was"),
+    ("clean [--yes]", "the finished ones that nothing is in the way of; --yes removes them"),
     ("trash [--purge [--days N]]", "what can be restored, and how much disk it takes"),
     ("", "--purge: delete for good what is older than 14 or N days"),
     ("shell", "eval \"$(wtt shell)\" lets wtt go cd"),
@@ -54,6 +55,7 @@ struct Args {
     size: bool,
     patch: bool,
     force: bool,
+    yes: bool,
     purge: bool,
     days: Option<u64>,
     repo: Option<PathBuf>,
@@ -107,6 +109,7 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
         "go" => (go, &[], 1),
         "diff" => (diff, &["--patch"], 1),
         "remove" => (remove, &["--force"], 1),
+        "clean" => (clean, &["--yes"], 0),
         "restore" => (restore, &[], 1),
         "trash" => (trash, &["--purge", "--days"], 0),
         "shell" => (shell, &[], 0),
@@ -128,6 +131,7 @@ fn parse(raw: Vec<OsString>) -> Result<(Command, Args), Failure> {
                     "--size" => args.size = true,
                     "--patch" => args.patch = true,
                     "--force" => args.force = true,
+                    "--yes" => args.yes = true,
                     "--purge" => args.purge = true,
                     "--days" => {
                         let days = raw.next().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -216,6 +220,20 @@ fn list(args: &Args) -> Result<(), Failure> {
 }
 
 fn print_list(all: &[Facts], sizes: bool) {
+    let mut foot = number_of(all.len(), "worktree");
+    let finished = all.iter().filter(|w| w.finished).count();
+    foot.extend([(DIM, ", ".into()), (Ink::Glow, finished.to_string()), (DIM, " finished".into())]);
+    if sizes {
+        // The size of a main checkout holds that of the worktrees inside it.
+        let inside = |w: &Facts| all.iter().any(|o| o.path != w.path && Path::new(&w.path).starts_with(&o.path));
+        let total = all.iter().filter(|w| !inside(w)).filter_map(|w| w.size).sum();
+        foot.extend([(DIM, ", ".into()), (Ink::Glow, human(total)), (DIM, " on disk".into())]);
+    }
+    let all: Vec<&Facts> = all.iter().collect();
+    look::panel(To::Out, list_lines(&all, sizes), foot);
+}
+
+fn list_lines(all: &[&Facts], sizes: bool) -> Vec<Line> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let number = |sign, n: Option<u64>| match n {
         Some(0) => (DIM, format!("{sign}0")),
@@ -242,8 +260,12 @@ fn print_list(all: &[Facts], sizes: bool) {
         row
     };
     let notes = if sizes { 6 } else { 5 };
-    let rows =
-        look::table(all.iter().map(row).collect(), if sizes { &[3, 5] } else { &[3] }, &[0, 1, notes], To::Out.room());
+    let rows = look::table(
+        all.iter().map(|w| row(w)).collect(),
+        if sizes { &[3, 5] } else { &[3] },
+        &[0, 1, notes],
+        To::Out.room(),
+    );
     let mut lines = Vec::new();
     for (i, (w, row)) in all.iter().zip(rows).enumerate() {
         if i == 0 || all[i - 1].repo != w.repo {
@@ -251,16 +273,7 @@ fn print_list(all: &[Facts], sizes: bool) {
         }
         lines.push(Line::Row(row));
     }
-    let mut foot = number_of(all.len(), "worktree");
-    let finished = all.iter().filter(|w| w.finished).count();
-    foot.extend([(DIM, ", ".into()), (Ink::Glow, finished.to_string()), (DIM, " finished".into())]);
-    if sizes {
-        // The size of a main checkout holds that of the worktrees inside it.
-        let inside = |w: &Facts| all.iter().any(|o| o.path != w.path && Path::new(&w.path).starts_with(&o.path));
-        let total = all.iter().filter(|w| !inside(w)).filter_map(|w| w.size).sum();
-        foot.extend([(DIM, ", ".into()), (Ink::Glow, human(total)), (DIM, " on disk".into())]);
-    }
-    look::panel(To::Out, lines, foot);
+    lines
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -295,6 +308,7 @@ fn notes(w: &Facts) -> Vec<Span> {
             ("missing", _) => "missing".to_string(),
             ("other-disk", _) => "on another disk".to_string(),
             ("nested", n) => format!("{} inside", count(n, "worktree")),
+            ("recent", _) => format!("recent, {}", b.names.join(", ")),
             ("operation" | "locked" | "unknown", _) => format!("{}: {}", b.kind, plain(&b.names.join(", "))),
             (kind, n) => format!("{n} {kind}"),
         };
@@ -602,6 +616,74 @@ fn purge(repo: &Repo, days: u64, sizes: bool, purged: &mut Vec<Trashed>, errors:
 fn purged_lines(purged: &[Trashed]) -> Vec<Line> {
     let title = (!purged.is_empty()).then(|| Line::Title("deleted for good".into()));
     title.into_iter().chain(purged.iter().map(|t| Line::Row(removed(t)))).collect()
+}
+
+#[derive(Serialize)]
+struct Cleaned {
+    finished: Vec<Facts>,
+    kept: Vec<Facts>,
+    removed: Vec<Trashed>,
+    purged: Vec<Trashed>,
+}
+
+fn clean(args: &Args) -> Result<(), Failure> {
+    let programs = facts::programs();
+    let repos = repos(None, false)?;
+    let registered = registered(&repos);
+    let trees: Vec<_> = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t))).collect();
+    let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered, programs.as_ref()));
+    let mut done = Cleaned { finished: vec![], kept: vec![], removed: vec![], purged: vec![] };
+    let mut errors = Vec::new();
+    let mut touched: Vec<&Repo> = Vec::new();
+    for ((repo, tree), mut facts) in trees.into_iter().zip(all).filter(|(_, f)| f.finished) {
+        facts.blockers.extend(effects::recent(tree));
+        if facts.blockers.is_empty() && args.yes {
+            match effects::remove(&repo.common, &tree.path, &registered, Mode::Clean) {
+                Ok(r) => {
+                    r.branch_stays.iter().for_each(|why| look::line(To::Err, &span(DIM, plain(why))));
+                    done.removed.push(r.trashed);
+                    if !touched.iter().any(|r| r.common == repo.common) {
+                        touched.push(repo);
+                    }
+                }
+                // Something came in between.
+                Err(No::Blocked(b)) => facts.blockers = b,
+                Err(No::Failed(e)) => errors.push(format!("{} is not removed: {}", plain(&tree.name), plain(&e))),
+            }
+        }
+        if facts.blockers.is_empty() { done.finished.push(facts) } else { done.kept.push(facts) }
+    }
+    let mut unpurged = Vec::new();
+    touched.iter().for_each(|r| purge(r, DAYS, false, &mut done.purged, &mut unpurged));
+    unpurged.iter().for_each(|e| complain(e));
+    if args.json && errors.is_empty() {
+        println!("{}", json!(done));
+        return Ok(());
+    }
+    let failure = Failure(1, errors.join(". "), json!(done));
+    if args.json {
+        return Err(failure);
+    }
+
+    let mut lines = Vec::new();
+    let mut foot = number_of(done.finished.len(), "worktree");
+    if args.yes {
+        lines.push(Line::Title("moved to the trash".into()));
+        lines.extend(done.removed.iter().map(|t| Line::Row(removed(t))));
+        lines.extend(purged_lines(&done.purged));
+        foot = number_of(done.removed.len(), "worktree");
+        foot.push((DIM, " removed, wtt restore ID brings one back".into()));
+    } else {
+        lines.push(Line::Title("finished".into()));
+        lines.extend(list_lines(&done.finished.iter().collect::<Vec<_>>(), false));
+        foot.push((DIM, " can go, wtt clean --yes moves them to the trash".into()));
+    }
+    if !done.kept.is_empty() {
+        lines.push(Line::Title("finished, but kept".into()));
+        lines.extend(list_lines(&done.kept.iter().collect::<Vec<_>>(), false));
+    }
+    look::panel(To::Out, lines, foot);
+    if errors.is_empty() { Ok(()) } else { Err(failure) }
 }
 
 fn removed(t: &Trashed) -> Vec<Span> {

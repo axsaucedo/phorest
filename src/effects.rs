@@ -79,7 +79,7 @@ pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No
 }
 
 /// Did its HEAD move in the last day?
-fn recent(tree: &Tree) -> Option<Blocker> {
+pub fn recent(tree: &Tree) -> Option<Blocker> {
     let name = match last_move(&tree.admin.as_ref()?.join("logs/HEAD")).map(|then| now() - then) {
         Some(ago) if ago >= DAY => return None,
         Some(ago) => format!("its HEAD moved {} hours ago", ago.max(0) / 3600),

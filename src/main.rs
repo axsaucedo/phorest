@@ -16,9 +16,10 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
-const USAGE: [(&str, &str); 6] = [
+const USAGE: [(&str, &str); 7] = [
     ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
     ("", "--all: the main checkouts as well"),
+    ("new NAME [--repo PATH]", "a worktree and a branch NAME from an up to date main"),
     ("go PART", "the path of the one that matches"),
     ("diff WORKTREE [--patch]", "what it changed since it left main"),
     ("update [--repo PATH]", "fast-forwards main to origin in every repository"),
@@ -99,6 +100,7 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
         "list" => (list, &["--all", "--size", "--repo"], 0),
         "go" => (go, &[], 1),
         "diff" => (diff, &["--patch"], 1),
+        "new" => (mainline::new, &["--repo"], 1),
         "update" => (mainline::update, &["--repo"], 0),
         "shell" => (shell, &[], 0),
         _ => return None,

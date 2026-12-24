@@ -2,9 +2,11 @@
 
 use crate::git::{self, Repo, Temp, Tree, git, line, read, text};
 use crate::look::{self, AMBER, DIM, Ink, Line, RED, To, plain, span};
-use crate::{Args, Failure, count, facts, repos, short};
+use crate::{Args, Failure, complain, count, facts, failed, repos, short};
 use serde::Serialize;
+use serde_json::json;
 use std::ffi::OsStr;
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -68,34 +70,23 @@ fn catch_signals() {
 /// another repository is dropped. Nothing may ask for a password.
 pub fn effect<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Command {
     // The list of `git rev-parse --local-env-vars`, but for GIT_CONFIG_COUNT, which holds settings of the owner.
-    const ELSEWHERE: [&str; 15] = [
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_IMPLICIT_WORK_TREE",
-        "GIT_GRAFT_FILE",
-        "GIT_INDEX_FILE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_PREFIX",
-        "GIT_SHALLOW_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-    ];
-    let mut c = Command::new("git");
-    ELSEWHERE.iter().for_each(|v| _ = c.env_remove(v));
-    // Housekeeping would count towards the limit of a fetch, and start in every repository at once.
-    c.args(["-c", "credential.interactive=false", "-c", "maintenance.auto=false"]);
-    c.env("GIT_TERMINAL_PROMPT", "0").env("SSH_ASKPASS_REQUIRE", "never");
-    let his = ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|v| env::var_os(v).is_some())
-        || line(&mut git(dir, &["config", "core.sshCommand"])).is_some();
-    if !his {
+    const ELSEWHERE: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_OBJECT_DIRECTORY \
+        GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS \
+        GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR GIT_NAMESPACE";
+    let start = || {
+        let mut c = Command::new("git");
+        ELSEWHERE.split_whitespace().for_each(|v| _ = c.env_remove(v));
+        // Housekeeping would count towards the limit of a fetch, and start in every repository at once.
+        c.args(["-c", "credential.interactive=false", "-c", "maintenance.auto=false", "-C"]).arg(dir);
+        c.env("GIT_TERMINAL_PROMPT", "0").env("SSH_ASKPASS_REQUIRE", "never").stdin(Stdio::null());
+        c
+    };
+    let mut c = start();
+    let his = ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|v| env::var_os(v).is_some());
+    if !his && line(start().args(["config", "core.sshCommand"])).is_none() {
         c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
-    c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
+    c.args(args);
     c
 }
 
@@ -275,7 +266,7 @@ fn fast_forward(tree: &Tree, commit: &str) -> Result<(), String> {
 
 pub fn update(args: &Args) -> Result<(), Failure> {
     let all = git::parallel(&repos(args.repo.as_ref(), true)?, bring_up_to_date);
-    let failed = all.iter().filter(|u| u.result.stops() || u.result == Outcome::Unreachable).count();
+    let behind = all.iter().filter(|u| u.result.stops() || u.result == Outcome::Unreachable).count();
     let of = |n: usize| format!("{n} {}", if n == 1 { "repository" } else { "repositories" });
     if !args.json {
         let row = |u: &Update| {
@@ -297,13 +288,13 @@ pub fn update(args: &Args) -> Result<(), Failure> {
         foot.push((DIM, format!(" of {} moved forward", of(all.len()))));
         look::panel(To::Out, lines, foot);
     }
-    let error = (failed > 0).then(|| format!("main is not up to date in {}", of(failed)));
+    let error = (behind > 0).then(|| format!("main is not up to date in {}", of(behind)));
     if args.json {
         // Not through Failure, which would lose the order of the fields.
         println!("{}", serde_json::to_string(&Updates { error: &error, repos: &all }).unwrap_or_default());
         process::exit(error.is_some() as i32);
     }
-    error.map_or(Ok(()), |e| Err(crate::failed(e)))
+    error.map_or(Ok(()), |e| Err(failed(e)))
 }
 
 #[derive(Serialize)]
@@ -314,5 +305,136 @@ struct Updates<'a> {
 }
 
 fn word(result: Outcome) -> String {
-    serde_json::json!(result).as_str().unwrap_or_default().to_string()
+    json!(result).as_str().unwrap_or_default().to_string()
+}
+
+#[derive(Serialize)]
+struct Made {
+    path: String,
+    branch: String,
+    update: Outcome,
+}
+
+pub fn new(args: &Args) -> Result<(), Failure> {
+    let name = args.words[1].to_str().filter(|n| is_branch_name(n));
+    let name =
+        name.ok_or_else(|| failed(format!("{} cannot be a branch name", plain(&args.words[1].to_string_lossy()))))?;
+    let from = args.repo.clone().or_else(|| env::current_dir().ok()).unwrap_or_default();
+    let common = git::discover(&from).ok_or_else(|| failed(format!("{}: no repository there", from.display())))?;
+    let repo = git::open(&common).map_err(failed)?;
+    let path = repo.path.join(".github/worktrees").join(name);
+    free(&repo, &path, name)?;
+    let fetched = fetch(&repo);
+    // Asked again before main moves, since the fetch may have brought a branch of this name.
+    let repo = git::open(&common).map_err(failed)?;
+    free(&repo, &path, name)?;
+    let update = advance(&common, String::new(), fetched);
+    let why = plain(update.detail.as_deref().unwrap_or_default());
+    let stop = |text: String| Failure(1, text, json!({ "update": update.result }));
+    let refs = repo.refs();
+    let start = refs.main.as_ref().map(|m| match refs.branches.contains_key(&m.name) {
+        true => format!("refs/heads/{}", m.name),
+        false => format!("refs/remotes/origin/{}", m.name),
+    });
+    let start = start.ok_or_else(|| stop("there is no main branch with a commit to start from".into()))?;
+    if update.result.stops() {
+        return Err(stop(format!("main is {}: {why}", word(update.result))));
+    }
+    make(&repo, &path, name, &start).map_err(stop)?;
+    if let Err(e) = exclude(&repo, &path) {
+        complain(&format!("the line for .git/info/exclude could not be written: {e}"));
+    }
+    if update.result == Outcome::Unreachable {
+        complain(&format!("started from the last known main. {why}"));
+    }
+    let path = fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned();
+    if args.json {
+        let made = Made { path, branch: name.into(), update: update.result };
+        println!("{}", serde_json::to_string(&made).unwrap_or_default());
+    } else {
+        look::line(To::Out, &span(Ink::Glow, plain(&path)));
+    }
+    Ok(())
+}
+
+/// git reads names like @{-1} as another branch and prints that one.
+fn is_branch_name(name: &str) -> bool {
+    line(&mut git(Path::new("/"), &["check-ref-format", "--branch", name])).is_some_and(|n| n == name)
+}
+
+/// Refuses if there is a branch of this name here or on origin, or anything at the path.
+fn free(repo: &Repo, path: &Path, name: &str) -> Result<(), Failure> {
+    if !repo.trees.iter().any(|t| t.main_checkout && t.admin.is_some()) {
+        return Err(failed("a repository without a main checkout has no place for it"));
+    }
+    let list = ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"];
+    let list = read(&mut git(&repo.dir, &list)).ok_or_else(|| failed("git cannot list the branches"))?;
+    for full in text(&list).lines() {
+        let here = full.strip_prefix("refs/heads/");
+        let Some(branch) = here.or(full.strip_prefix("refs/remotes/origin/")) else { continue };
+        // Two names that differ only in case share one file on this disk, and git does not always notice.
+        if branch.to_lowercase() == name.to_lowercase() {
+            let place = if here.is_some() { "here" } else { "on origin" };
+            return Err(failed(format!("there is a branch {} {place}", plain(branch))));
+        }
+        // git keeps a branch as a file and the part before a slash as a folder.
+        let below = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+        if here.is_some() && (below(branch, name) || below(name, branch)) {
+            return Err(failed(format!("the branch {} leaves no room for one named {name}", plain(branch))));
+        }
+    }
+    // Itself, or else the last folder above it that is there.
+    if let Some(there) = path.ancestors().find(|p| p.symlink_metadata().is_ok()).filter(|p| *p == path || !p.is_dir()) {
+        return Err(failed(format!("there is something at {}", there.display())));
+    }
+    for tree in repo.trees.iter().filter(|t| !t.main_checkout) {
+        let at = tree.path.display();
+        if tree.path == path {
+            return Err(failed(format!("git still knows a worktree at {at}. `git worktree prune` makes it forget")));
+        }
+        if path.starts_with(&tree.path) {
+            return Err(failed(format!("it would lie inside the worktree {at}")));
+        }
+        if tree.branch.as_deref() == Some(name) {
+            return Err(failed(format!("{at} is on a branch {name} without a commit")));
+        }
+    }
+    Ok(())
+}
+
+/// The branch is made first and by itself, so that after a failure it is known to be ours to take away.
+fn make(repo: &Repo, path: &Path, name: &str, start: &str) -> Result<(), String> {
+    let full = format!("refs/heads/{name}");
+    run(&mut effect(&repo.path, &["branch", "--no-track", name, start]), None)?;
+    let tip = line(&mut git(&repo.dir, &["rev-parse", "--verify", &full])).unwrap_or_default();
+    let new_folders: Vec<&Path> = path.ancestors().skip(1).take_while(|p| !p.exists()).collect();
+    let add = [OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--quiet"), path.as_os_str(), OsStr::new(name)];
+    let Err(why) = run(&mut effect(&repo.path, &add), None) else { return Ok(()) };
+    // A post-checkout hook that fails makes git fail too, but the worktree is whole then. While git still works on one it
+    // is locked.
+    let real = fs::canonicalize(path).ok();
+    let now = git::open(&repo.common)?;
+    if now.trees.iter().any(|t| Some(&t.path) == real.as_ref() && t.admin.is_some() && t.locked.is_none()) {
+        complain(&format!("the worktree is made, but its post-checkout hook failed: {}", plain(&why)));
+        return Ok(());
+    }
+    // Only if nobody has committed to it, and only folders that are empty.
+    let _ = run(&mut effect(&repo.dir, &["update-ref", "-d", &full, &tip]), None);
+    new_folders.iter().for_each(|f| _ = fs::remove_dir(f));
+    Err(why)
+}
+
+/// Keeps the folder of worktrees out of the status of the main checkout, unless something ignores it already. The
+/// worktree is there by now: a pattern that ends in a slash matches only a folder that exists.
+fn exclude(repo: &Repo, path: &Path) -> std::io::Result<()> {
+    const LINE: &str = "/.github/worktrees/";
+    let ignored = git(&repo.path, &["check-ignore", "--quiet"]).arg("--").arg(path).status()?.success();
+    let file = repo.common.join("info/exclude");
+    let had = text(&fs::read(&file).unwrap_or_default());
+    if ignored || had.lines().any(|l| l == LINE) {
+        return Ok(());
+    }
+    fs::create_dir_all(repo.common.join("info"))?;
+    let newline = if had.is_empty() || had.ends_with('\n') { "" } else { "\n" };
+    fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(format!("{newline}{LINE}\n").as_bytes())
 }

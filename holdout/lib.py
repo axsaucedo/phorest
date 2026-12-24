@@ -253,7 +253,7 @@ class Repo:
         """The whole repository, to show that a refusal changed nothing."""
         listed, logs = self.registered(), self.path / ".git/logs/refs/heads"
         return {"refs": self.refs(), "worktrees": listed, "reflogs": {str(p.relative_to(logs)): p.read_text() for p in logs.rglob("*") if p.is_file()}, "HEAD": self.git("symbolic-ref", "-q", "HEAD", ok=False),
-                **{p: self.state(p) for p in listed}}
+                **{p: self.state(p) if os.path.isdir(p) else "no folder" for p in listed}}
 
 def put(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)

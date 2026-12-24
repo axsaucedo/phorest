@@ -388,21 +388,23 @@ def name_of_a_worktree(world, how):
 FORMS = {"option first": "remove --force w", "json first": "--json remove w --force", "relative path": "remove .github/worktrees/w --force",
          "dot path": "remove ./dir/../.github/worktrees/w --force", "trailing slash": "remove {w}/ --force", "through a link": "remove {link}/w --force",
          "a link to it": "remove {link}/w-link --force", "a folder inside it": "remove {w}/dir --force", "two dashes": "remove --force -- w",
-         "another case": "remove W --force", "path in another case": "remove {link}/W --force"}
+         "name in another case": "remove W --force", "branch in another case": "remove TOPIC/w --force", "path in another case": "remove {link}/W --force"}
 
 @check("remove", "rule", *FORMS)
 def form_of_use(world, form):
-    """A folder inside a worktree is not the worktree, and letter case counts. All other forms name w."""
+    """A folder inside a worktree is not the worktree. Letter case counts in names and branches, in a path the file system decides."""
     r, w = one(world)
+    r.git("branch", "-m", "w", "topic/w")
     r.wt("w2")
     put(w / ".env", "test value\n")
     link = world.dir / "link"
     link.symlink_to(w.parent)
     (w.parent / "w-link").symlink_to(w)
+    wrong = "inside" in form or "case" in form and not (form.startswith("path") and (link / "W").exists())
     before = r.everything()
     args = [a.format(w=w, link=link) for a in FORMS[form].split()]
     code, out, err = world.run([lib.WTT, "--json", *(a for a in args if a != "--json")], cwd=r.path)
-    same(code, 1 if "case" in form or "inside" in form else 0, f"the exit code of {form}: {out}{err}")
+    same(code, 1 if wrong else 0, f"the exit code of {form}: {out}{err}")
     true(link.is_symlink() and (w.parent / "w-link").is_symlink(), "the links stay")
     if code:
         return same(r.everything(), before, "a refused form changes nothing")

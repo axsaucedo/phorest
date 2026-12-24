@@ -292,6 +292,7 @@ def update_ssh():
     for setting, env, want in (
         (None, {}, "bin/ssh -o BatchMode=yes "),
         (None, {"GIT_SSH": str(p / "bin/third")}, "bin/third "),
+        (None, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.sshCommand", "GIT_CONFIG_VALUE_0": f"{p}/bin/his -z"}, "bin/his -z "),
         (f"{p}/bin/his -x", {}, "bin/his -x "),
         (f"{p}/bin/his -x", {"GIT_SSH_COMMAND": f"{p}/bin/hers -y"}, "bin/hers -y "),
     ):

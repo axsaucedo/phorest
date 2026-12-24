@@ -1,0 +1,11 @@
+[package]
+name = "wtt"
+version = "0.1.0"
+edition = "2024"
+description = "Every git worktree of every repository, from one program"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

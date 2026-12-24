@@ -80,7 +80,8 @@ def whole(r, w):
 def back(before, r, w, what=""):
     """The worktree is as it was. The reflog of its HEAD may have grown."""
     before, after = dict(before), whole(r, w)
-    old, new = before.pop("git logs/HEAD"), after.pop("git logs/HEAD")
+    # git gc writes the file again and puts a tab behind an entry that has no message.
+    old, new = (x.pop("git logs/HEAD").replace(b"\t\n", b"\n") for x in (before, after))
     assert new.startswith(old), f"{what}: the reflog of HEAD lost something"
     wrong = {k: (after.get(k), before.get(k)) for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
     same(wrong, {}, f"{what}: what differs, now and before")

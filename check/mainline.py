@@ -374,3 +374,183 @@ def update_text():
     same(out.returncode, 1)
     text = out.stdout.decode()
     assert b"\x1b" not in out.stdout + out.stderr and all(str(p / n / "r") in text for n in "abc") and "a.txt" in text, text
+
+
+# New
+
+
+def new(p, name, code=0, cwd=None, **kw):
+    doc = answer(p, "new", name, code=code, cwd=cwd or p / "r", **kw)
+    if not code:
+        same(list(doc), ["path", "branch", "update"])
+    return doc
+
+
+@check("live", "somebody pushes, and new starts the branch from that commit, exactly as plain git does")
+def new_event():
+    p = cloned("new_event")
+    r = p / "r"
+    other = worktree(r, "other")
+    write(r / "sub/deep/file"), write(r / "b.txt", "edited\n")
+    q = moved(p, place("new_event_twin"))
+    tip = push(p, {"theirs": "x\n"})
+    shutil.rmtree(q / "origin.git"), shutil.copytree(p / "origin.git", q / "origin.git")
+    # From the main checkout, a subfolder, a linked worktree, and from outside with --repo.
+    for name, cwd, args in (("plain", r, ()), ("fix/login", r / "sub/deep", ()), ("from-linked", other, ()), ("named", p, ("--repo", other))):
+        path = r / ".github/worktrees" / name
+        same(answer(p, "new", name, *args, cwd=cwd), {"path": str(path), "branch": name, "update": "updated" if name == "plain" else "current"})
+        same(git(path, "rev-parse", "HEAD"), tip)
+        if name == "plain":
+            git(q / "r", "pull", "-q", "--ff-only")
+        git(q / "r", "worktree", "add", "-q", "--no-track", "-b", name, f".github/worktrees/{name}", "main")
+    same(differ(state(p), state(q)), {})
+    for name in ("plain", "fix/login"):
+        log = "refs/heads/" + name, "--format=%gs"
+        assert git(r, "reflog", *log).startswith("branch: Created from"), "the list needs it to tell new from merged"
+    same({w["state"] for w in lib.listed(p).values()}, {"new"})
+    same(answer(p, "go", "fix/login")["path"], str(r / ".github/worktrees/fix/login"))
+    same(answer(p, "diff", "fix/login"), {"base": tip, "commits": [], "files": []})
+
+
+def nothing_left(p, name, word="", **kw):
+    """new refuses, and nothing but origin's refs is another than before."""
+    before = state(p, remotes=False)
+    doc = new(p, name, 1, **kw)
+    assert word in doc["error"], doc
+    same(differ(state(p, remotes=False), before), {}, name)
+    return doc
+
+
+@check("live", "new refuses a name that is taken here, on origin or on disk, and leaves nothing behind")
+def new_taken():
+    p = cloned("new_taken")
+    r = p / "r"
+    git(r, "branch", "here"), git(r, "branch", "fix/z"), git(r, "branch", "Mixed"), git(r, "pack-refs", "--all")
+    push(p, {"x": "x\n"}, "there"), push(p, {"theirs": "x\n"})  # nobody here has fetched either of them
+    main = git(r, "rev-parse", "main")
+    nothing_left(p, "there", "origin")
+    same(git(r, "rev-parse", "main"), main)
+    for name in ("here", "main", "mixed", "fix", "fix/z/deeper"):
+        nothing_left(p, name)
+    wt = r / ".github/worktrees"
+    write(wt / "file"), (wt / "empty").mkdir(), write(wt / "full/x"), (wt / "link").symlink_to("nowhere")
+    for name in ("file", "empty", "full", "link", "file/below"):
+        nothing_left(p, name)
+    worktree(r, "gone", "-b", "another"), shutil.rmtree(wt / "gone")
+    nothing_left(p, "gone", "git worktree prune")
+    assert lib.run(["git", "worktree", "add", "-b", "gone", wt / "gone"], r).returncode, "plain git refuses it too"
+    git(r, "branch", "-qD", "gone", ok=False)
+    worktree(r, "outer", "-b", "third")
+    nothing_left(p, "outer/inner", "inside")
+
+
+@check("live", "new refuses what git does not take as a branch name, and says so")
+def new_names():
+    p = cloned("new_names")
+    for name in ("", "a b", "a..b", "-x", "--", "@", "HEAD", "a/", "/a", "a//b", ".a", "a/.b", "x.lock", "a~1", "a^", "a:b", "@{-1}", "a\nb", "../out"):
+        before = state(p)
+        r = wtt(p, "new", "--json", "--", name, cwd=p / "r")
+        same((r.returncode, r.stdout.count(b"\n")), (1, 1), name)
+        same(differ(state(p), before), {}, name)
+        assert lib.run(["git", "branch", "--", name], p / "r").returncode, f"git takes {name!r}"
+    for args in (["new"], ["new", "a", "b"], ["new", "a", "--force"]):
+        answer(p, *args, code=2, cwd=p / "r")
+    answer(place("new_nowhere"), "new", "x", code=1)
+
+
+@check("live", "new stops when main diverged, is blocked or has no commit, and leaves nothing behind")
+def new_stops():
+    p = cloned("new_diverged")
+    commit(p / "r", "own"), push(p, {"theirs": "x\n"})
+    same(nothing_left(p, "x", "diverged")["update"], "diverged")
+    shutil.move(p / "origin.git", p / "away")
+    same(nothing_left(p, "x", "diverged")["update"], "diverged")  # also when origin cannot be asked any more
+    p = cloned("new_blocked")
+    write(p / "r/a.txt", "mine\n"), push(p, {"a.txt": "theirs\n"})
+    same(nothing_left(p, "x", "a.txt")["update"], "blocked")
+    p = place("new_empty")
+    git(p, "init", "-q", "r")
+    nothing_left(p, "x", "commit")
+    p = place("new_bare")
+    git(p, "clone", "-q", "--bare", repo(p / "seed"), p / "b.git")
+    assert "error" in answer(p, "new", "x", code=1, cwd=p / "b.git")
+    assert not (p / "b.git/.github").exists()
+
+
+@check("rule", "new goes on without origin from the last known main, and says that it did")
+def new_offline():
+    p = cloned("new_offline")
+    r = p / "r"
+    tip = push(p, {"theirs": "x\n"})
+    git(r, "fetch", "-q", "origin"), shutil.move(p / "origin.git", p / "away")
+    same(new(p, "x")["update"], "unreachable")
+    same(git(r / ".github/worktrees/x", "rev-parse", "HEAD"), tip)
+    out = wtt(p, "new", "y", cwd=r)
+    same((out.returncode, out.stdout.decode()), (0, f"{r}/.github/worktrees/y\n"))
+    assert b"last known" in out.stderr, out.stderr
+    git(r, "remote", "remove", "origin")
+    same(new(p, "z")["update"], "no-remote")
+    git(r, "worktree", "add", "-q", p / "o", "-b", "o")
+    # Without a local main the one of origin is the start, and no local one is made up.
+    p = cloned("new_no_local")
+    git(p / "r", "switch", "-qc", "other"), git(p / "r", "branch", "-qD", "main")
+    tip = push(p, {"theirs": "x\n"})
+    same(new(p, "x")["update"], "current")
+    same(git(p / "r/.github/worktrees/x", "rev-parse", "HEAD"), tip)
+    same(git(p / "r", "for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/other\nrefs/heads/x")
+    same(git(p / "r", "config", "--get-regexp", "^branch\\.x", ok=False), "", "it does not follow origin's main")
+
+
+@check("live", "a post-checkout hook that fails leaves a whole worktree, a filter that fails leaves nothing, as in plain git")
+def new_hook():
+    p = cloned("new_hook")
+    r = p / "r"
+    hook = r / ".git/hooks/post-checkout"
+    write(hook, '#!/bin/sh\necho "hook says no" >&2\ntouch "$PWD/hook-ran"\nexit 3\n'), hook.chmod(0o755)
+    q = moved(p, place("new_hook_twin"))
+    out = wtt(p, "new", "x", "--json", cwd=r)
+    same(out.returncode, 0)
+    assert b"hook says no" in out.stderr, out.stderr
+    assert lib.run(["git", "worktree", "add", "--no-track", "-b", "x", ".github/worktrees/x", "main"], q / "r").returncode
+    same(differ(state(p, remotes=False), state(q, remotes=False)), {})
+    assert (r / ".github/worktrees/x/hook-ran").exists()
+    p = cloned("new_filter")
+    r = p / "r"
+    commit(r, ".gitattributes", "s filter=bad\n"), commit(r, "s")
+    git(r, "config", "filter.bad.smudge", "false"), git(r, "config", "filter.bad.required", "true")
+    nothing_left(p, "deep/er/x", "bad")
+    same(git(r, "status", "--porcelain"), "")
+
+
+@check("live", "after new the main checkout is clean, and the exclude line is written once and only if nothing ignores the folder")
+def new_exclude():
+    line = "/.github/worktrees/"
+    for name, had, want in (("empty", "", f"{line}\n"), ("open", "*.swp", f"*.swp\n{line}\n"), ("none", None, f"{line}\n"),
+                            ("covered", ".github/worktrees/\n", ".github/worktrees/\n"), ("folder", "/.github/worktrees/*/\n", "/.github/worktrees/*/\n")):
+        p = cloned(f"exclude_{name}")
+        r = p / "r"
+        ignore = (r / ".gitignore").read_text().replace(".github/worktrees/\n", "")
+        commit(r, ".gitignore", ignore)
+        exclude = r / ".git/info/exclude"
+        if had is None:
+            shutil.rmtree(r / ".git/info")
+        else:
+            write(exclude, had)
+        new(p, "one"), new(p, "a/two", cwd=r / ".github/worktrees/one")
+        same(exclude.read_text(), want, name)
+        same(git(r, "status", "--porcelain"), "", name)
+    p = cloned("exclude_tracked")
+    write(p / "r/.git/info/exclude", "")
+    new(p, "one")
+    same((p / "r/.git/info/exclude").read_text(), "", ".gitignore covers it")
+
+
+@check("rule", "the text of new is the path, in the neon colour on a terminal")
+def new_text():
+    p = cloned("new_text")
+    out = wtt(p, "new", "a", cwd=p / "r")
+    same((out.returncode, out.stdout.decode()), (0, f"{p}/r/.github/worktrees/a\n"))
+    assert b"\x1b" not in out.stderr
+    lines = lib.cells(on_terminal(p, "new", "b", cwd=p / "r", env={"PH_PANE": "x"}))
+    text = "".join(c[0] for c in lines[0])
+    same((text, {c[1] for c in lines[0]}), (f"{p}/r/.github/worktrees/b", {(184, 44, 255)}))

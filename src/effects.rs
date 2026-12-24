@@ -7,9 +7,10 @@ use crate::facts::{self, Blocker, Facts};
 use crate::git::{self, Note, Repo, Tree, git};
 use serde::Serialize;
 use std::ffi::{CString, OsStr};
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File, Permissions, TryLockError};
 use std::io::{Error, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -275,6 +276,72 @@ pub fn list(repo: &Repo, sizes: bool) -> Vec<Trashed> {
         Trashed { size: if sizes { facts::size(&t.path) } else { None }, ..trashed(repo, &t.path, &note) }
     };
     repo.trash.iter().map(one).collect()
+}
+
+/// Deletes for good what is in the trash for more than `days`, with 0 all of it, and ends every purge that was cut off.
+/// Says what is gone and what could not be deleted.
+pub fn purge(common: &Path, days: u64, sizes: bool) -> Result<(Vec<Trashed>, Vec<String>), String> {
+    let _alone = alone(common)?;
+    let repo = git::open(common)?;
+    let (mut gone, mut failed) = (Vec::new(), Vec::new());
+    let limit = i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(DAY);
+    for (tree, item) in repo.trash.iter().zip(list(&repo, sizes)) {
+        let note = tree.note.clone().unwrap_or_default();
+        if note.purge || days == 0 || note.time.is_some_and(|t| now().saturating_sub(t) > limit) {
+            match delete(&repo, tree, note) {
+                Ok(()) => gone.push(item),
+                Err(e) => failed.push(format!("{} is not purged: {e}", item.id)),
+            }
+        }
+    }
+    Ok((gone, failed))
+}
+
+/// The folder goes first and what git knows about it last, so that a purge that was cut off is found again.
+fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
+    if !is_folder(&repo.bin()) || tree.path.parent() != Some(&repo.bin()) {
+        return Err("it is not in the trash".into());
+    }
+    if let Some(other) = repo.trees.iter().find(|t| t.path.starts_with(&tree.path)) {
+        return Err(format!("the worktree {} lies in it", other.path.display()));
+    }
+    // Without its .git file it is one that lost it to a purge. Anything else there was put there by somebody.
+    let there = |p: &Path| p.symlink_metadata().is_ok();
+    let half = is_folder(&tree.path) && (note.purge || !there(&tree.path.join(".git")));
+    if there(&tree.path) && tree.admin.is_none() && !half {
+        return Err("what is there now is not the folder that was put there".into());
+    }
+    if is_folder(&tree.path) {
+        if let Some(admin) = &tree.admin {
+            // From here on it is not whole any more, and a restore must know.
+            note.purge = true;
+            put(admin, &admin.join("locked"), note.reason().as_bytes())?;
+            point(admin, &tree.path, &note)?;
+        }
+        let disk = |p: &Path| p.symlink_metadata().map(|m| m.dev()).map_err(|e| e.to_string());
+        open_up(&tree.path, disk(&repo.bin())?).map_err(|e| e.to_string())?;
+        // This does not follow links.
+        fs::remove_dir_all(&tree.path).map_err(|e| e.to_string())?;
+    }
+    run(git(&repo.dir, &["worktree", "remove", "-f", "-f"]).arg(&tree.path))
+}
+
+/// Makes every folder one that can be emptied. A disk that somebody mounted in it stops the purge.
+fn open_up(folder: &Path, disk: u64) -> Result<(), Error> {
+    let meta = folder.symlink_metadata()?;
+    if meta.dev() != disk {
+        return Err(Error::other(format!("another disk is mounted at {}", folder.display())));
+    }
+    if meta.permissions().mode() & 0o700 != 0o700 {
+        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    for e in fs::read_dir(folder)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            open_up(&e.path(), disk)?;
+        }
+    }
+    Ok(())
 }
 
 /// Lets only one wtt at a time change a repository. The lock ends with the process, however that ends.

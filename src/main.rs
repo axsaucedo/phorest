@@ -17,14 +17,15 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
-const USAGE: [(&str, &str); 8] = [
+const USAGE: [(&str, &str); 9] = [
     ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
     ("", "--all: the main checkouts as well"),
     ("go PART", "the path of the one that matches"),
     ("diff WORKTREE [--patch]", "what it changed since it left main"),
     ("remove WORKTREE [--force]", "moves it to the trash and deletes its branch"),
     ("restore ID", "puts it back as it was"),
-    ("trash", "what can be restored, and how much disk it takes"),
+    ("trash [--purge [--days N]]", "what can be restored, and how much disk it takes"),
+    ("", "--purge: delete for good what is older than 14 or N days"),
     ("shell", "eval \"$(wtt shell)\" lets wtt go cd"),
 ];
 
@@ -53,6 +54,8 @@ struct Args {
     size: bool,
     patch: bool,
     force: bool,
+    purge: bool,
+    days: Option<u64>,
     repo: Option<PathBuf>,
     words: Vec<OsString>,
 }
@@ -105,7 +108,7 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
         "diff" => (diff, &["--patch"], 1),
         "remove" => (remove, &["--force"], 1),
         "restore" => (restore, &[], 1),
-        "trash" => (trash, &[], 0),
+        "trash" => (trash, &["--purge", "--days"], 0),
         "shell" => (shell, &[], 0),
         _ => return None,
     })
@@ -125,6 +128,15 @@ fn parse(raw: Vec<OsString>) -> Result<(Command, Args), Failure> {
                     "--size" => args.size = true,
                     "--patch" => args.patch = true,
                     "--force" => args.force = true,
+                    "--purge" => args.purge = true,
+                    "--days" => {
+                        let days = raw.next().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                        if days.is_empty() || !days.bytes().all(|b| b.is_ascii_digit()) {
+                            return Err(usage("--days needs a whole number from 0"));
+                        }
+                        // More days than fit are more than anything is old.
+                        args.days = Some(days.parse().unwrap_or(u64::MAX));
+                    }
                     "--repo" => {
                         args.repo = Some(
                             raw.next()
@@ -144,6 +156,9 @@ fn parse(raw: Vec<OsString>) -> Result<(Command, Args), Failure> {
     let (run, known, words) = command(&name).ok_or_else(|| usage(format!("unknown command {}", plain(&name))))?;
     if let Some(o) = options.iter().find(|o| !known.contains(&o.as_str())) {
         return Err(usage(format!("{name} does not take {o}")));
+    }
+    if args.days.is_some() && !args.purge {
+        return Err(usage("--days goes with --purge"));
     }
     if args.words.len() != words + 1 {
         return Err(usage(format!("{name} takes {}, not {}", count(words, "name"), args.words.len() - 1)));
@@ -509,8 +524,11 @@ fn remove(args: &Args) -> Result<(), Failure> {
     if let Some(why) = &done.branch_stays {
         look::line(To::Err, &span(DIM, plain(why)));
     }
+    let (mut purged, mut errors) = (Vec::new(), Vec::new());
+    purge(repo, DAYS, false, &mut purged, &mut errors);
+    errors.iter().for_each(|e| complain(e));
     if args.json {
-        println!("{}", json!({ "removed": done.trashed, "forced": done.forced, "purged": [] }));
+        println!("{}", json!({ "removed": done.trashed, "forced": done.forced, "purged": purged }));
         return Ok(());
     }
     let mut lines = vec![Line::Title("moved to the trash".into()), Line::Row(removed(&done.trashed))];
@@ -518,17 +536,30 @@ fn remove(args: &Args) -> Result<(), Failure> {
         lines.push(Line::Title("with what is only there".into()));
         lines.extend(reason_rows(&done.forced, false, To::Out));
     }
+    lines.extend(purged_lines(&purged));
     let foot = vec![(DIM, "wtt restore ".into()), (Ink::Glow, done.trashed.id), (DIM, " brings it back".into())];
     look::panel(To::Out, lines, foot);
     Ok(())
 }
 
 fn trash(args: &Args) -> Result<(), Failure> {
-    let repos = repos(None, false)?;
+    let mut repos = repos(None, false)?;
+    let (mut purged, mut errors) = (Vec::new(), Vec::new());
+    if args.purge {
+        repos.retain(|r| !r.trash.is_empty());
+        for r in &repos {
+            purge(r, args.days.unwrap_or(DAYS), true, &mut purged, &mut errors);
+        }
+        repos = self::repos(None, false)?;
+    }
     let trash: Vec<Trashed> = git::parallel(&repos, |r| effects::list(r, true)).into_iter().flatten().collect();
-    if args.json {
-        println!("{}", json!({ "trash": trash, "purged": [] }));
+    if args.json && errors.is_empty() {
+        println!("{}", json!({ "trash": trash, "purged": purged }));
         return Ok(());
+    }
+    let failure = Failure(1, errors.join(". "), json!({ "trash": trash, "purged": purged }));
+    if args.json {
+        return Err(failure);
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let row = |t: &Trashed| {
@@ -540,7 +571,8 @@ fn trash(args: &Args) -> Result<(), Failure> {
             span(DIM, short(&t.path)),
         ]
     };
-    let mut lines = vec![Line::Title("the trash".into())];
+    let mut lines = purged_lines(&purged);
+    lines.push(Line::Title("the trash".into()));
     let rows = look::table(trash.iter().map(row).collect(), &[2, 3], &[1, 4], To::Out.room());
     lines.extend(rows.into_iter().map(Line::Row));
     let mut foot = number_of(trash.len(), "worktree");
@@ -551,7 +583,25 @@ fn trash(args: &Args) -> Result<(), Failure> {
         (DIM, " on disk, wtt restore ID brings one back".into()),
     ]);
     look::panel(To::Out, lines, foot);
-    Ok(())
+    if errors.is_empty() { Ok(()) } else { Err(failure) }
+}
+
+/// How long the trash keeps a worktree.
+const DAYS: u64 = 14;
+
+fn purge(repo: &Repo, days: u64, sizes: bool, purged: &mut Vec<Trashed>, errors: &mut Vec<String>) {
+    match effects::purge(&repo.common, days, sizes) {
+        Ok((gone, failed)) => {
+            purged.extend(gone);
+            errors.extend(failed.iter().map(|e| plain(e)));
+        }
+        Err(e) => errors.push(plain(&e)),
+    }
+}
+
+fn purged_lines(purged: &[Trashed]) -> Vec<Line> {
+    let title = (!purged.is_empty()).then(|| Line::Title("deleted for good".into()));
+    title.into_iter().chain(purged.iter().map(|t| Line::Row(removed(t)))).collect()
 }
 
 fn removed(t: &Trashed) -> Vec<Span> {

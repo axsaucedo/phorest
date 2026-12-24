@@ -37,7 +37,7 @@ It never deletes. It moves the whole folder, caches included, into the trash, `w
 - Checks run again right before the move, and the look for programs runs once more after it. If somebody came in between, the worktree goes back.
 - The branch is deleted only if it still points at the commit that was checked.
 - Every step can be stopped and run again. A process that dies leaves the worktree either where it was or restorable.
-- **Trash is a worktree with our lock reason whose folder lies in `worktree-trash/`.** One with our reason anywhere else is a removal or restore that was cut off. It is live: it is listed, and the next `remove` or `restore` of it finishes the job.
+- **Trash is a worktree with our lock reason whose folder lies in `worktree-trash/`.** One with our reason anywhere else is a removal or restore that was cut off. It is live and it is listed. `remove` runs every check again and writes a new time; `restore` puts back what is missing and unlocks it. Our own reason is not the `locked` blocker.
 - A restore gives back files, modes, links, times, index, HEAD, branch and an operation in progress, identical. It overwrites nothing: if the path is taken, or the branch name by another commit, it refuses.
 
 ## What is deleted for good

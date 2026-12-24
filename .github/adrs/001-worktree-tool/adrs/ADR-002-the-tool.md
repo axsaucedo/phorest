@@ -52,11 +52,11 @@ A WORKTREE is a folder name, a branch, `REPO/NAME` or a path, exact. If several 
 | `wtt` | the screen | |
 
 **W** is `{"repo", "name", "path", "branch", "head", "main_checkout", "state", "finished", "committed", "ahead", "behind", "changed", "untracked", "ignored", "busy", "blockers", "size"}`. `repo` is the main checkout's path. `name` is the path below `.github/worktrees/` if it lies there, else the folder's name, and for a main checkout the repository's name. `committed` is the time of the last commit in Unix seconds. `ahead` and `behind` are against main. `changed`, `untracked` and `ignored` are counts of entries as `git status` gives them, known caches left out. `busy` is a list of `{"pid", "program", "pane"}`; `pane` is the ph pane or null. `size` is bytes on disk as `du` counts them, and null without `--size`.
-**B** is `{"kind", "names": [TEXT]}`, kinds as in ADR-001. **T** is `{"id", "repo", "path", "branch", "head", "time", "size"}`; `path` is where it was, and `size` is null outside `wtt trash`.
+**B** is `{"kind", "names": [TEXT]}`, kinds as in ADR-001; `recent` appears only in `kept` of `clean`. **T** is `{"id", "repo", "path", "branch", "head", "time", "size"}`; `path` is where it was, and `size` is null outside `wtt trash`.
 
 ## Landing
 
-The merge commit is made with `git merge-tree` and `git commit-tree`, and main is fast-forwarded to it ([spike 7](../research/spikes/07-landing.md)). A conflict is known before anything is touched. The commit is signed if the settings say so. The hooks `pre-merge-commit` and `commit-msg` do not run; the tool says so if the repository has one. Everything that would block the removal, but `commits`, stops the landing first. If main is checked out nowhere, `git fetch . COMMIT:refs/heads/main` moves it, never `update-ref`: git then refuses when a rebase holds main, and that is `blocked`. The same goes for updating. Running it again after a crash goes on where it stopped. Only there, a tip that is off main's first-parent line counts as landed.
+The merge commit is made with `git merge-tree` and `git commit-tree`, and main is fast-forwarded to it ([spike 7](../research/spikes/07-landing.md)). A conflict is known before anything is touched. The commit is signed if the settings say so. The hooks `pre-merge-commit` and `commit-msg` do not run; the tool says so if the repository has one. Everything that would block the removal, but `commits`, stops the landing first. If main is checked out nowhere, `git fetch . COMMIT:refs/heads/main` moves it, never `update-ref`: git then refuses when a rebase holds main, and that is `blocked`. The same goes for updating. Running it again after a crash goes on where it stopped: the branch is `merged` by then and is only removed.
 
 ## Updating main, and new
 
@@ -64,7 +64,7 @@ A fetch has a time limit of 30 seconds and may not ask for a password. When a re
 
 ## The screen
 
-A plain list drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters, Enter leaves and goes to the worktree, `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen.
+A plain list drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive, sizes last. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters, Enter leaves and goes to the worktree, `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen.
 
 It draws on the terminal and prints only the chosen path to stdout.
 

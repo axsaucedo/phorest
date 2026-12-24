@@ -81,7 +81,7 @@ def back(before, r, w, what=""):
     """The worktree is as it was. The reflog of its HEAD may have grown."""
     before, after = dict(before), whole(r, w)
     # git gc writes the file again and puts a tab behind an entry that has no message.
-    old, new = (x.pop("git logs/HEAD").replace(b"\t\n", b"\n") for x in (before, after))
+    old, new = (x.pop("git logs/HEAD", b"").replace(b"\t\n", b"\n") for x in (before, after))
     assert new.startswith(old), f"{what}: the reflog of HEAD lost something"
     wrong = {k: (after.get(k), before.get(k)) for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
     same(wrong, {}, f"{what}: what differs, now and before")
@@ -437,18 +437,22 @@ def twins():
         out = {"refs": git(r, "for-each-ref"), "status": git(r, "status", "--porcelain", "--branch"), "settings": git(r, "config", "--list", "--local"),
                "worktrees": git(r, "worktree", "list", "--porcelain").replace(str(r), "R"), "fsck": git(r, "fsck", "--no-dangling")}
         shown = lambda f: f.is_file() and not {"objects", "logs", "index", "COMMIT_EDITMSG"} & set(f.parts) and "worktrees/stay" not in str(f)
-        return out | {str(f.relative_to(r)): f.read_bytes() for f in r.rglob("*") if shown(f)}
+        return out | {str(f.relative_to(r)): f.read_bytes().replace(str(r).encode(), b"R") for f in r.rglob("*") if shown(f)}
+
+    def twin(a, b, what):
+        same({k: (a.get(k), b.get(k)) for k in a.keys() | b.keys() if a.get(k) != b.get(k)}, {}, what)
 
     ours, plain = made("ours"), made("plain")
-    same(state(ours), state(plain), "the twins")
+    twin(state(ours), state(plain), "the twins")
     same(run_git_fails(plain, "worktree", "remove", ".github/worktrees/w"), False, "git asks nothing for a clean one")
     git(plain, "branch", "-qD", "w")
     same(answer(p / "ours", "remove", "w")["forced"], [])
-    with_trash = state(ours)
-    gone = {"worktrees": None}
-    same({k: v for k, v in with_trash.items() if "/worktree-trash/" not in k and "/worktrees/w/" not in k} | gone, state(plain) | gone)
+    with_trash = {k: v for k, v in state(ours).items() if "/worktree-trash/" not in k and "/worktrees/w/" not in k}
+    entries = with_trash["worktrees"].split("\n\n")
+    with_trash["worktrees"] = "\n\n".join(e.rstrip("\n") for e in entries if "/worktree-trash/" not in e) + "\n"
+    twin(with_trash, state(plain), "but for the trash")
     answer(p / "ours", "trash", "--purge", "--days", "0")
-    same(state(ours), state(plain), "after the purge there is no difference at all")
+    twin(state(ours), state(plain), "after the purge there is no difference at all")
 
 
 # Awkward worktrees
@@ -491,8 +495,9 @@ def operations():
         ids.append(doc["removed"]["id"])
     attack(r)
     exist(r, tips)
-    for x, w, id in zip((a, b), want, ids):
+    for id in ids:
         answer(p, "restore", id)
+    for x, w in zip((a, b), want):
         back(w, r, x, x.name)
     write(a / "a.txt", "solved\n"), git(a, "add", "a.txt"), git(a, "rebase", "--continue")
     same((git(a, "branch", "--show-current"), git(a, "log", "--format=%s", "main..")), ("re/base", "add 2\nedit"))
@@ -512,17 +517,17 @@ def other_shapes():
     commit(rel, "x"), commit(bare, "x")
     assert (rel / ".git").read_text().startswith("gitdir: .."), "the fixture"
     for q, w in ((r, d), (r, o), (s, rel), (u, bare)):
-        # Pointers with relative paths have to be written, so their time is new.
-        plain = lambda x: {k: v if k != "file .git" or q != s else v[:2] for k, v in x.items()} | {"git logs/HEAD": x.get("git logs/HEAD", b"")}
-        want = plain(whole(q, w))
+        want = whole(q, w)
         doc = answer(p, "remove", w, "--force")
         same(doc["removed"]["branch"], {d: None, o: "fresh"}.get(w, w.name if w != rel else "deep/er/rel"))
         attack(q)
         same(git(q, "worktree", "list", "--porcelain").count("prunable"), 0)
         answer(p, "restore", doc["removed"]["id"])
-        now = plain(whole(q, w))
-        assert now.pop("git logs/HEAD").startswith(want.pop("git logs/HEAD"))
-        same({k: (now.get(k), want.get(k)) for k in now.keys() | want.keys() if now.get(k) != want.get(k)}, {}, w.name)
+        if w == rel:  # a pointer with a relative path has to be written, so that one is a new file
+            now = files(w)[".git"]
+            same(now[:3], want["file .git"][:3])
+            want["file .git"] = now
+        back(want, q, w, w.name)
     exist(r, [lone])
 
 
@@ -584,18 +589,21 @@ def forms():
         (["remove", "../login"], other), (["remove", p / "elsewhere/link"], p), (["remove", "link/"], p / "elsewhere"),
         (["remove", "."], w), (["remove", ".."], w / "deep"), (["--", "remove", "login"], other / ".."),
     ]
+    # --json comes first, since nothing behind -- is an option.
+    ask = lambda args, cwd: json.loads(wtt(p, "--json", *args, cwd=cwd).stdout)
     for args, cwd in forms:
-        t = answer(p, *args, cwd=cwd)["removed"]
-        same((t["path"], w.exists()), (str(w), False), str(args))
-        same(answer(p, *(["restore", t["id"]] if cwd == p else ["--", "restore", t["id"]]), cwd=p / "elsewhere")["path"], str(w))
+        doc = ask(args, cwd)
+        same((doc.get("error"), doc.get("removed", {}).get("path"), w.exists()), (None, str(w), False), str(args))
+        id = doc["removed"]["id"]
+        same(ask(["restore", id] if cwd == p else ["restore", "--", id], p / "elsewhere")["path"], str(w))
     for word, cwd in (("logi", p), ("LOGIN", p), ("deep", w), (w / "deep", p), (".", w / "deep"), ("nowhere", p), (p, p), ("", p)):
         assert "error" in answer(p, "remove", word, cwd=cwd, code=1), word
         assert w.exists()
     same(set(answer(p, "remove", "twice", code=1)["matches"]), set(map(str, twice)))
-    t = answer(p, "remove", "--", "-x")["removed"]
+    t = ask(["remove", "--", "-x"], p)["removed"]
     same(t["path"], str(dash))
     assert re.fullmatch(r"[\w.][\w.-]*", t["id"]), t["id"]
-    answer(p, "restore", "--", t["id"])
+    same(ask(["restore", "--", t["id"]], p)["path"], str(dash))
     for args in (["remove"], ["remove", "a", "b"], ["remove", "a", "--yes"], ["restore"], ["restore", "a", "--force"], ["clean", "x"], ["clean", "--force"],
                  ["trash", "x"], ["trash", "--days", "3"], ["trash", "--purge", "--days"], ["trash", "--purge", "--days", "-1"],
                  ["trash", "--purge", "--days", "x"], ["trash", "--purge", "--days", "1.5"], ["trash", "--purge", "--days", "--json"]):

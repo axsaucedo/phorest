@@ -1024,3 +1024,23 @@ def land_killed_writing():
         time.sleep(0.05)
     time.sleep(0.2)
     same((land(p)["commit"], len(merges(r)), git(r, "status", "--porcelain")), (None, 1, ""))
+
+
+@check("live", "the merge commit is signed when commit.gpgSign says so, as git merge signs it, and nothing moves when the signer fails")
+def land_signed():
+    p = cloned("land_signed")
+    r = p / "r"
+    commit(worktree(r, "w"), "new")
+    write(p / "signer", f'#!/bin/sh\necho "$@" >> "{p}/asked"\ncat > /dev/null\n[ -e "{p}/shut" ] && exit 1\necho "[GNUPG:] SIG_CREATED D" >&2\necho "-----BEGIN PGP SIGNATURE-----"\necho\necho fake\necho "-----END PGP SIGNATURE-----"\n')
+    (p / "signer").chmod(0o755)
+    git(r, "config", "gpg.program", p / "signer"), git(r, "config", "user.signingKey", "mykey"), git(r, "config", "commit.gpgSign", "yes")
+    q = twin_of(p)
+    git(q / "r", "config", "gpg.program", p / "signer")
+    write(p / "shut")
+    refused_land(p, "sign")
+    (p / "shut").unlink()
+    doc = land(p)
+    assert "gpgsig" in git(r, "cat-file", "commit", "main")
+    same(doc["commit"], plain_land(q))
+    asked = (p / "asked").read_text().splitlines()
+    assert len(asked) == 3 and all("mykey" in x for x in asked), asked

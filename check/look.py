@@ -21,6 +21,7 @@ def scene(name):
     login = worktree(r, "login", "-b", "feat/login")
     commit(login, "x"), write(login / "a.txt", "edit\n"), write(login / "new")
     worktree(r, "日本", "-b", "japan")
+    commit(s, "y")  # the template may be minutes old by now, and its age must not change between two looks
     worktree(s, LONG, "-b", f"feature/{LONG}")
     return p
 

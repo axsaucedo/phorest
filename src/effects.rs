@@ -317,6 +317,11 @@ fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
     if there(&tree.path) && tree.admin.is_none() && !half {
         return Err("what is there now is not the folder that was put there".into());
     }
+    // Asked for each one right before it goes, and before the note says that it is not whole any more.
+    let inside = facts::programs().ok_or("it is not known which programs are in it: lsof failed")?.inside(&tree.path);
+    if !inside.is_empty() {
+        return Err(format!("it is in use by {}, the number is the pid", facts::busy(&inside).names.join(", ")));
+    }
     if is_folder(&tree.path) {
         if let Some(admin) = &tree.admin {
             // From here on it is not whole any more, and a restore must know.

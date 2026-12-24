@@ -746,3 +746,59 @@ def purge_cut_off():
         answer(p, "trash", "--purge", "--days", "0")
         same((purged(t), trash(p)), (True, []), f"step {i}")
     same(os.listdir(r / ".git/worktree-trash"), [])
+
+
+# Clean
+
+
+def calm(w):
+    """Its HEAD last moved three days ago."""
+    log = Path(git(w, "rev-parse", "--absolute-git-dir")) / "logs/HEAD"
+    then = int(time.time()) - 3 * DAY
+    log.write_text(re.sub(r"> \d+ ", f"> {then} ", log.read_text()))
+    os.utime(log, (then, then))
+    return log
+
+
+@check("live", "clean shows the finished ones and changes nothing, and with --yes removes just those that nothing blocks")
+def clean():
+    p = place("clean")
+    r, s = repo(p / "r"), repo(p / "s")
+    names = "merged squashed gc recent dirty busy locked open".split()
+    ws = {n: worktree(r, n) for n in names}
+    for n, w in ws.items():
+        commit(w, n)
+    ws |= {"new": worktree(r, "new"), "detached": worktree(r, "detached", "--detach"), "far": worktree(s, "far")}
+    commit(ws["far"], "far"), git(s, "merge", "-q", "--no-ff", "--no-edit", "far")
+    for n in set(names) - {"open", "squashed"}:
+        git(r, "merge", "-q", "--no-ff", "--no-edit", n)
+    git(r, "merge", "-q", "--squash", "squashed"), git(r, "commit", "-qm", "squash")
+    for n in set(ws) - {"recent"}:
+        log = calm(ws[n])
+        n == "gc" and os.utime(log)  # git gc writes the file again though nobody was there
+    write(ws["dirty"] / "u"), git(r, "worktree", "lock", "--reason", "mine", ws["locked"])
+    write(ws["merged"] / "target/x")
+    old = answer(p, "remove", worktree(r, "old"))["removed"]
+    age(old, 20)
+    with started() as start:
+        pid = start(":", ws["busy"])
+        before, seen = snapshot(p), listed(p)
+        doc = answer(p, "clean")
+        same({k for k, v in snapshot(p).items() if before.get(k) != v}, set(), "without --yes nothing changes")
+        same((set(doc), doc["removed"], doc["purged"]), ({"finished", "kept", "removed", "purged"}, [], []))
+        gone = {"merged", "squashed", "gc", "far"}
+        same({w["name"] for w in doc["finished"]}, gone)
+        same({w["name"]: set(kinds(w)) for w in doc["kept"]}, {"recent": {"recent"}, "dirty": {"untracked"}, "busy": {"busy"}, "locked": {"locked"}})
+        same([w for w in doc["finished"]], [seen[w["path"]] for w in doc["finished"]], "the same facts as in the list")
+        text = wtt(p, "clean").stdout.decode()
+        assert all(n in text for n in gone | {"recent", "dirty", "busy", "locked", str(pid), "--yes"}), text
+        done = answer(p, "clean", "--yes")
+        same({w["name"] for w in done["finished"]}, gone)
+        same({t["path"] for t in done["removed"]}, {str(ws[n]) for n in gone})
+        same([t["id"] for t in done["purged"]], [old["id"]])
+        same(set(listed(p)), {str(w) for n, w in ws.items() if n not in gone})
+    for t in done["removed"]:
+        same(answer(p, "restore", t["id"])["path"], t["path"])
+    got = listed(p)
+    same({n: got[str(ws[n])]["state"] for n in gone}, {"merged": "merged", "squashed": "squashed", "gc": "merged", "far": "merged"}, "still finished after a restore")
+    same(answer(place("clean_none"), "clean", "--yes"), {"finished": [], "kept": [], "removed": [], "purged": []})

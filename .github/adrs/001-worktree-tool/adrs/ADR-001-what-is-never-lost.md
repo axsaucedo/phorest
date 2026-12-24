@@ -32,7 +32,7 @@ Before a removal the tool looks for these. Each one found is a **blocker**, with
 
 ## What a removal does
 
-It never deletes. It moves the whole folder, caches included, into the trash, `worktree-trash/ID` in the common git folder, and deletes the branch name. What `--force` passed is named in the answer. The trashed worktree stays registered with git, so `git gc` keeps its index, its commits and its reflog ([spike 4](../research/spikes/04-trash.md)).
+It never deletes. It moves the whole folder, caches included, into the trash, `worktree-trash/ID` in the common git folder, and deletes the branch name. What `--force` passed is named in the answer. The trashed worktree stays registered with git, so `git gc` keeps its index, its commits and its reflog, and private refs through an entry of ours in a reflog ([spike 4](../research/spikes/04-trash.md)).
 
 - Checks run again right before the move, and the look for programs runs once more after it. If somebody came in between, the worktree goes back.
 - The branch is deleted only if it still points at the commit that was checked.
@@ -43,7 +43,7 @@ It never deletes. It moves the whole folder, caches included, into the trash, `w
 
 ## What is deleted for good
 
-Only a purge deletes, and only inside `worktree-trash/`. It takes trash older than 14 days and runs at the end of `remove`, `clean` and `land` in the repositories they touched. `wtt trash --purge` does it in every repository, and `--days N` there sets another age, 0 for everything. It says what it purged. Until then the tool shows how much disk the trash holds.
+Only a purge deletes, and only inside `worktree-trash/`. It takes trash older than 14 days and runs at the end of `remove`, `clean` and `land` in the repositories they touched. `wtt trash --purge` does it in every repository, and `--days N` there sets another age, 0 for everything. It says what it purged. What a program still uses is not purged, and neither is anything when `lsof` gives no answer. Until then the tool shows how much disk the trash holds.
 
 ## Landing and updating
 
@@ -54,4 +54,6 @@ Both write into the main checkout, so the rule holds there too. They only fast-f
 - An edit hidden by a clean filter and an empty folder are not named. They are in the trash.
 - A program of another user, and an agent that works by absolute path from another folder, are not seen. The tool says "no program seen", never "not in use".
 - Commits that only a branch's own reflog knows go when the branch goes, unless the worktree's HEAD reflog has them too. That one stays with the trash.
+- A forced removal that is killed before it answers has not named what it forced. The worktree is in the trash for 14 days all the same.
+- A folder that is taken out of the trash by hand, not with `wtt restore`, loses its index and reflogs at the purge.
 - `git reflog expire --expire=now --all`, run by hand, takes amended commits out of the trash as it does everywhere.

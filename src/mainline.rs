@@ -1,0 +1,436 @@
+//! Moving main forward: bringing it up to date, and branches that start from it. Main only ever fast-forwards.
+
+use crate::git::{self, Repo, Temp, Tree, git, line, read, text};
+use crate::look::{self, AMBER, DIM, Ink, Line, RED, To, plain, span};
+use crate::{Args, Failure, complain, count, facts, failed, repos, short};
+use serde::Serialize;
+use serde_json::json;
+use std::ffi::OsStr;
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use std::{env, fs, process, thread};
+
+const FETCH_LIMIT: Duration = Duration::from_secs(30);
+
+/// Pruning is off whatever the settings say: it deletes local tags too, and a tag can be all that holds a commit.
+const FETCH: [&str; 5] = ["fetch", "--quiet", "--no-write-fetch-head", "--no-prune", "--no-prune-tags"];
+
+/// ADR-002 says what each one means.
+#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    Updated,
+    Current,
+    Ahead,
+    NoRemote,
+    Unreachable,
+    Diverged,
+    Blocked,
+}
+
+impl Outcome {
+    /// Nothing may be built on main as it is now.
+    pub fn stops(self) -> bool {
+        matches!(self, Outcome::Diverged | Outcome::Blocked)
+    }
+}
+
+/// What happened, and more about it in words.
+pub type Answer = (Outcome, Option<String>);
+
+#[derive(Serialize)]
+pub struct Update {
+    pub repo: String,
+    pub main: Option<String>,
+    pub result: Outcome,
+    pub detail: Option<String>,
+}
+
+/// Set when a person or the system asks the program to end. A fetch runs in a session of its own, where Ctrl-C does not
+/// reach it, so it has to be stopped from here.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+fn catch_signals() {
+    extern "C" fn stop(_: libc::c_int) {
+        STOPPED.store(true, Ordering::Relaxed);
+    }
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        unsafe {
+            // nohup asks for a signal to be ignored, and that stays.
+            if libc::signal(signal, stop as extern "C" fn(libc::c_int) as libc::sighandler_t) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
+}
+
+/// git for a command that changes something. git::git is made for reading: it drops the owner's variables, turns off the
+/// lfs filter and fetches no missing objects, and files written that way would be wrong. Here only what would point git at
+/// another repository is dropped. Nothing may ask for a password.
+pub fn effect<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Command {
+    // The list of `git rev-parse --local-env-vars`, but for GIT_CONFIG_COUNT, which holds settings of the owner.
+    const ELSEWHERE: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_OBJECT_DIRECTORY \
+        GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS \
+        GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR GIT_NAMESPACE";
+    let start = || {
+        let mut c = Command::new("git");
+        ELSEWHERE.split_whitespace().for_each(|v| _ = c.env_remove(v));
+        // Housekeeping would count towards the limit of a fetch, and start in every repository at once.
+        c.args(["-c", "credential.interactive=false", "-c", "maintenance.auto=false", "-C"]).arg(dir);
+        c.env("GIT_TERMINAL_PROMPT", "0").env("SSH_ASKPASS_REQUIRE", "never").stdin(Stdio::null());
+        c
+    };
+    let mut c = start();
+    let his = ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|v| env::var_os(v).is_some());
+    if !his && line(start().args(["config", "core.sshCommand"])).is_none() {
+        c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    c.args(args);
+    c
+}
+
+/// Runs a command to its end, or to the limit. The error is what it said. It writes to a file and not to a pipe, because
+/// a program that it leaves behind, such as a shared ssh connection, would keep a pipe open.
+pub fn run(c: &mut Command, limit: Option<Duration>) -> Result<(), String> {
+    let temp = Temp::new().ok_or("no temporary folder can be made")?;
+    let said = temp.0.join("said");
+    let file = fs::File::create(&said).map_err(|e| e.to_string())?;
+    c.stdout(file.try_clone().map_err(|e| e.to_string())?).stderr(file);
+    if limit.is_some() {
+        // A session of its own is a group that can be stopped as a whole, and it has no terminal to ask on.
+        unsafe { c.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+    }
+    let mut child = c.spawn().map_err(|e| format!("git does not start: {e}"))?;
+    let ok = match limit {
+        None => child.wait().is_ok_and(|s| s.success()),
+        Some(limit) => {
+            let start = Instant::now();
+            loop {
+                if let Ok(Some(status)) = child.try_wait() {
+                    break status.success();
+                }
+                let stopped = STOPPED.load(Ordering::Relaxed);
+                if stopped || start.elapsed() > limit {
+                    end(&mut child);
+                    let after = format!("no answer after {} seconds", limit.as_secs());
+                    return Err(if stopped { "stopped by a signal".into() } else { after });
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    if ok { Ok(()) } else { Err(reason(&text(&fs::read(&said).unwrap_or_default()))) }
+}
+
+/// Asks the whole group to end, since git then takes its lock files away, and kills what is left after two seconds.
+fn end(child: &mut Child) {
+    let group = -(child.id() as i32);
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) && matches!(child.try_wait(), Ok(None)) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    let _ = child.wait();
+}
+
+/// The errors in what git said, with the names of files that it lists below them.
+fn reason(said: &str) -> String {
+    let errors = said.lines().filter(|l| ["error: ", "fatal: ", "\t"].iter().any(|s| l.starts_with(s)));
+    let errors: Vec<&str> =
+        errors.map(|l| l.trim_start_matches("error: ").trim_start_matches("fatal: ").trim()).collect();
+    if errors.is_empty() { said.split_whitespace().collect::<Vec<_>>().join(" ") } else { errors.join(" ") }
+}
+
+/// Asks origin for its branches. None if that went well.
+fn fetch(repo: &Repo) -> Option<Answer> {
+    catch_signals();
+    line(&mut git(&repo.dir, &["remote", "get-url", "origin"])).map_or(Some((Outcome::NoRemote, None)), |_| {
+        // A mirror takes the branches of origin in the place of the local ones, and commits would be lost.
+        let into = read(&mut git(&repo.dir, &["config", "--get-all", "remote.origin.fetch"])).unwrap_or_default();
+        let into = text(&into);
+        let into: Vec<&str> = into.lines().filter_map(|l| l.split_once(':')).map(|(_, to)| to).collect();
+        if into.is_empty() || into.iter().any(|to| to.starts_with("refs/heads/") || *to == "refs/*") {
+            let why = "remote.origin.fetch does not keep the branches of origin apart from the local ones";
+            return Some((Outcome::Blocked, Some(why.into())));
+        }
+        let mut c = effect(&repo.dir, &[&FETCH[..], &["--no-recurse-submodules", "origin"]].concat());
+        let failed = run(&mut c, Some(FETCH_LIMIT)).err()?;
+        // Whoever stops the program does not want it to go on with the last known state.
+        let result = if STOPPED.load(Ordering::Relaxed) { Outcome::Blocked } else { Outcome::Unreachable };
+        Some((result, Some(failed)))
+    })
+}
+
+/// Moves main to the last known main of origin and puts that together with how the fetch went. The repository is read
+/// again: a fetch can take long, and somebody may have switched branches meanwhile.
+fn advance(common: &Path, repo: String, fetched: Option<Answer>) -> Update {
+    let answer = |main, (result, detail): Answer| Update { repo: repo.clone(), main, result, detail };
+    let now = match git::open(common) {
+        Ok(now) => now,
+        Err(e) => return answer(None, (Outcome::Blocked, Some(e))),
+    };
+    let refs = now.refs();
+    let main = refs.main.as_ref().map(|m| m.name.clone());
+    if let Some(known @ (Outcome::NoRemote | Outcome::Blocked, _)) = fetched {
+        return answer(main, known);
+    }
+    let moved = match &refs.main {
+        None => (Outcome::Blocked, Some("no main branch is known".to_string())),
+        Some(m) if !refs.branches.contains_key(&m.name) => {
+            (Outcome::Current, Some(format!("there is no local {}", m.name)))
+        }
+        Some(m) if !m.on_origin => (Outcome::Ahead, Some(format!("origin has no {}", m.name))),
+        Some(m) => move_main(&now, &format!("refs/remotes/origin/{}", m.name)),
+    };
+    let both = match (fetched, moved) {
+        (None, moved) => moved,
+        (Some((unreachable, away)), (result, why)) => {
+            let away = format!("origin: {}", away.unwrap_or_default());
+            match (result, why) {
+                (Outcome::Diverged | Outcome::Blocked, why) => {
+                    (result, Some(format!("{}; {away}", why.unwrap_or_default())))
+                }
+                (Outcome::Updated, Some(n)) => (unreachable, Some(format!("{away}; {n} from the last fetch"))),
+                _ => (unreachable, Some(away)),
+            }
+        }
+    };
+    answer(main, both)
+}
+
+/// Brings the local main up to date with origin.
+pub fn bring_up_to_date(repo: &Repo) -> Update {
+    advance(&repo.common, repo.path.to_string_lossy().into_owned(), fetch(repo))
+}
+
+/// Fast-forwards the local main to this commit, together with the checkout it is in. If anything is in the way, neither a
+/// file nor a ref has changed.
+pub fn move_main(repo: &Repo, commit: &str) -> Answer {
+    let blocked = |why: String| (Outcome::Blocked, Some(why));
+    let refs = repo.refs();
+    let Some(main) = refs.main.as_ref().map(|m| &m.name).filter(|m| refs.branches.contains_key(*m)) else {
+        return blocked("there is no local main".into());
+    };
+    let range = format!("refs/heads/{main}...{commit}");
+    let counts = line(&mut git(&repo.dir, &["rev-list", "--left-right", "--count", &range]));
+    let counts =
+        counts.as_deref().and_then(|c| c.split_once('\t')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+    let new = match counts {
+        None => return blocked(format!("git cannot compare {main} with {commit}")),
+        Some((0, 0)) => return (Outcome::Current, None),
+        Some((own, 0)) => return (Outcome::Ahead, Some(count(own, "commit"))),
+        Some((0, new)) => new,
+        Some((own, new)) => {
+            return (
+                Outcome::Diverged,
+                Some(format!("{} only here, {} only on the other side", count(own, "commit"), count(new, "commit"))),
+            );
+        }
+    };
+    let holders: Vec<&Tree> = repo.trees.iter().filter(|t| t.branch.as_ref() == Some(main)).collect();
+    let done = match holders[..] {
+        // Not update-ref: git then refuses when a rebase in some worktree holds main.
+        [] => run(&mut effect(&repo.dir, &[&FETCH[..], &[".", &format!("{commit}:refs/heads/{main}")]].concat()), None),
+        [tree] => fast_forward(tree, commit),
+        // Only one of the folders would move, and in the others the new work would look deleted.
+        _ => Err(format!("{main} is checked out in two folders")),
+    };
+    done.map_or_else(blocked, |()| (Outcome::Updated, Some(count(new, "commit"))))
+}
+
+fn fast_forward(tree: &Tree, commit: &str) -> Result<(), String> {
+    let at = tree.path.display();
+    let admin = tree.admin.as_ref().ok_or_else(|| format!("its folder is missing: {at}"))?;
+    if let Some(operation) = facts::operations(admin).first() {
+        return Err(format!("a {operation} is in progress in {at}"));
+    }
+    // git writes the files first and moves the branch after that. If the branch is locked it stops in between, so whether
+    // it can be moved is asked before: this takes the locks and gives them back.
+    let temp = Temp::new().ok_or("no temporary folder can be made")?;
+    let ask = temp.0.join("ask");
+    fs::write(&ask, format!("start\nupdate HEAD {commit}\nprepare\nabort\n")).map_err(|e| e.to_string())?;
+    let ask = fs::File::open(&ask).map_err(|e| e.to_string())?;
+    run(effect(&tree.path, &["update-ref", "--stdin"]).stdin(ask), None)?;
+    let merge = ["merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", commit];
+    run(&mut effect(&tree.path, &merge), None)
+}
+
+pub fn update(args: &Args) -> Result<(), Failure> {
+    let all = git::parallel(&repos(args.repo.as_ref(), true)?, bring_up_to_date);
+    let behind = all.iter().filter(|u| u.result.stops() || u.result == Outcome::Unreachable).count();
+    let of = |n: usize| format!("{n} {}", if n == 1 { "repository" } else { "repositories" });
+    if !args.json {
+        let row = |u: &Update| {
+            let ink = match u.result {
+                Outcome::Updated => Ink::Text,
+                Outcome::Diverged | Outcome::Blocked => AMBER,
+                Outcome::Unreachable => RED,
+                _ => DIM,
+            };
+            let main = span(Ink::Text, plain(u.main.as_deref().unwrap_or("-")));
+            let detail = span(DIM, plain(u.detail.as_deref().unwrap_or_default()));
+            vec![span(Ink::Glow, short(&u.repo)), main, span(ink, word(u.result)), detail]
+        };
+        let rows = look::table(all.iter().map(row).collect(), &[], &[0, 1, 3], To::Out.room());
+        let mut lines = vec![Line::Title("update".into())];
+        lines.extend(rows.into_iter().map(Line::Row));
+        let moved = all.iter().filter(|u| u.result == Outcome::Updated).count();
+        let mut foot = vec![(Ink::Glow, moved.to_string())];
+        foot.push((DIM, format!(" of {} moved forward", of(all.len()))));
+        look::panel(To::Out, lines, foot);
+    }
+    let error = (behind > 0).then(|| format!("main is not up to date in {}", of(behind)));
+    if args.json {
+        // Not through Failure, which would lose the order of the fields.
+        println!("{}", serde_json::to_string(&Updates { error: &error, repos: &all }).unwrap_or_default());
+        process::exit(error.is_some() as i32);
+    }
+    error.map_or(Ok(()), |e| Err(failed(e)))
+}
+
+#[derive(Serialize)]
+struct Updates<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: &'a Option<String>,
+    repos: &'a [Update],
+}
+
+fn word(result: Outcome) -> String {
+    json!(result).as_str().unwrap_or_default().to_string()
+}
+
+#[derive(Serialize)]
+struct Made {
+    path: String,
+    branch: String,
+    update: Outcome,
+}
+
+pub fn new(args: &Args) -> Result<(), Failure> {
+    let name = args.words[1].to_str().filter(|n| is_branch_name(n));
+    let name =
+        name.ok_or_else(|| failed(format!("{} cannot be a branch name", plain(&args.words[1].to_string_lossy()))))?;
+    let from = args.repo.clone().or_else(|| env::current_dir().ok()).unwrap_or_default();
+    let common = git::discover(&from).ok_or_else(|| failed(format!("{}: no repository there", from.display())))?;
+    let repo = git::open(&common).map_err(failed)?;
+    let path = repo.path.join(".github/worktrees").join(name);
+    free(&repo, &path, name)?;
+    let fetched = fetch(&repo);
+    // Asked again before main moves, since the fetch may have brought a branch of this name.
+    let repo = git::open(&common).map_err(failed)?;
+    free(&repo, &path, name)?;
+    let update = advance(&common, String::new(), fetched);
+    let why = plain(update.detail.as_deref().unwrap_or_default());
+    let stop = |text: String| Failure(1, text, json!({ "update": update.result }));
+    let refs = repo.refs();
+    let start = refs.main.as_ref().map(|m| match refs.branches.contains_key(&m.name) {
+        true => format!("refs/heads/{}", m.name),
+        false => format!("refs/remotes/origin/{}", m.name),
+    });
+    let start = start.ok_or_else(|| stop("there is no main branch with a commit to start from".into()))?;
+    if update.result.stops() {
+        return Err(stop(format!("main is {}: {why}", word(update.result))));
+    }
+    make(&repo, &path, name, &start).map_err(stop)?;
+    if let Err(e) = exclude(&repo, &path) {
+        complain(&format!("the line for .git/info/exclude could not be written: {e}"));
+    }
+    if update.result == Outcome::Unreachable {
+        complain(&format!("started from the last known main. {why}"));
+    }
+    let path = fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned();
+    if args.json {
+        let made = Made { path, branch: name.into(), update: update.result };
+        println!("{}", serde_json::to_string(&made).unwrap_or_default());
+    } else {
+        look::line(To::Out, &span(Ink::Glow, plain(&path)));
+    }
+    Ok(())
+}
+
+/// git reads names like @{-1} as another branch and prints that one.
+fn is_branch_name(name: &str) -> bool {
+    line(&mut git(Path::new("/"), &["check-ref-format", "--branch", name])).is_some_and(|n| n == name)
+}
+
+/// Refuses if there is a branch of this name here or on origin, or anything at the path.
+fn free(repo: &Repo, path: &Path, name: &str) -> Result<(), Failure> {
+    if !repo.trees.iter().any(|t| t.main_checkout && t.admin.is_some()) {
+        return Err(failed("a repository without a main checkout has no place for it"));
+    }
+    let list = ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"];
+    let list = read(&mut git(&repo.dir, &list)).ok_or_else(|| failed("git cannot list the branches"))?;
+    for full in text(&list).lines() {
+        let here = full.strip_prefix("refs/heads/");
+        let Some(branch) = here.or(full.strip_prefix("refs/remotes/origin/")) else { continue };
+        // Two names that differ only in case share one file on this disk, and git does not always notice.
+        if branch.to_lowercase() == name.to_lowercase() {
+            let place = if here.is_some() { "here" } else { "on origin" };
+            return Err(failed(format!("there is a branch {} {place}", plain(branch))));
+        }
+        // git keeps a branch as a file and the part before a slash as a folder.
+        let below = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+        if here.is_some() && (below(branch, name) || below(name, branch)) {
+            return Err(failed(format!("the branch {} leaves no room for one named {name}", plain(branch))));
+        }
+    }
+    // Itself, or else the last folder above it that is there.
+    if let Some(there) = path.ancestors().find(|p| p.symlink_metadata().is_ok()).filter(|p| *p == path || !p.is_dir()) {
+        return Err(failed(format!("there is something at {}", there.display())));
+    }
+    for tree in repo.trees.iter().filter(|t| !t.main_checkout) {
+        let at = tree.path.display();
+        if tree.path == path {
+            return Err(failed(format!("git still knows a worktree at {at}. `git worktree prune` makes it forget")));
+        }
+        if path.starts_with(&tree.path) {
+            return Err(failed(format!("it would lie inside the worktree {at}")));
+        }
+        if tree.branch.as_deref() == Some(name) {
+            return Err(failed(format!("{at} is on a branch {name} without a commit")));
+        }
+    }
+    Ok(())
+}
+
+/// The branch is made first and by itself, so that after a failure it is known to be ours to take away.
+fn make(repo: &Repo, path: &Path, name: &str, start: &str) -> Result<(), String> {
+    let full = format!("refs/heads/{name}");
+    run(&mut effect(&repo.path, &["branch", "--no-track", name, start]), None)?;
+    let tip = line(&mut git(&repo.dir, &["rev-parse", "--verify", &full])).unwrap_or_default();
+    let new_folders: Vec<&Path> = path.ancestors().skip(1).take_while(|p| !p.exists()).collect();
+    let add = [OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--quiet"), path.as_os_str(), OsStr::new(name)];
+    let Err(why) = run(&mut effect(&repo.path, &add), None) else { return Ok(()) };
+    // A post-checkout hook that fails makes git fail too, but the worktree is whole then. While git still works on one it
+    // is locked.
+    let real = fs::canonicalize(path).ok();
+    let now = git::open(&repo.common)?;
+    if now.trees.iter().any(|t| Some(&t.path) == real.as_ref() && t.admin.is_some() && t.locked.is_none()) {
+        complain(&format!("the worktree is made, but its post-checkout hook failed: {}", plain(&why)));
+        return Ok(());
+    }
+    // Only if nobody has committed to it, and only folders that are empty.
+    let _ = run(&mut effect(&repo.dir, &["update-ref", "-d", &full, &tip]), None);
+    new_folders.iter().for_each(|f| _ = fs::remove_dir(f));
+    Err(why)
+}
+
+/// Keeps the folder of worktrees out of the status of the main checkout, unless something ignores it already. The
+/// worktree is there by now: a pattern that ends in a slash matches only a folder that exists.
+fn exclude(repo: &Repo, path: &Path) -> std::io::Result<()> {
+    const LINE: &str = "/.github/worktrees/";
+    let ignored = git(&repo.path, &["check-ignore", "--quiet"]).arg("--").arg(path).status()?.success();
+    let file = repo.common.join("info/exclude");
+    let had = text(&fs::read(&file).unwrap_or_default());
+    if ignored || had.lines().any(|l| l == LINE) {
+        return Ok(());
+    }
+    fs::create_dir_all(repo.common.join("info"))?;
+    let newline = if had.is_empty() || had.ends_with('\n') { "" } else { "\n" };
+    fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(format!("{newline}{LINE}\n").as_bytes())
+}

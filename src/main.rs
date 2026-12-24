@@ -4,6 +4,7 @@ mod effects;
 mod facts;
 mod git;
 mod look;
+mod mainline;
 
 use effects::{Mode, No, Trashed};
 use facts::{Blocker, Facts, State};
@@ -17,9 +18,10 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
-const USAGE: [(&str, &str); 10] = [
+const USAGE: [(&str, &str); 12] = [
     ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
     ("", "--all: the main checkouts as well"),
+    ("new NAME [--repo PATH]", "a worktree and a branch NAME from an up to date main"),
     ("go PART", "the path of the one that matches"),
     ("diff WORKTREE [--patch]", "what it changed since it left main"),
     ("remove WORKTREE [--force]", "moves it to the trash and deletes its branch"),
@@ -27,6 +29,7 @@ const USAGE: [(&str, &str); 10] = [
     ("clean [--yes]", "the finished ones that nothing is in the way of; --yes removes them"),
     ("trash [--purge [--days N]]", "what can be restored, and how much disk it takes"),
     ("", "--purge: delete for good what is older than 14 or N days"),
+    ("update [--repo PATH]", "fast-forwards main to origin in every repository"),
     ("shell", "eval \"$(wtt shell)\" lets wtt go cd"),
 ];
 
@@ -112,6 +115,8 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
         "clean" => (clean, &["--yes"], 0),
         "restore" => (restore, &[], 1),
         "trash" => (trash, &["--purge", "--days"], 0),
+        "new" => (mainline::new, &["--repo"], 1),
+        "update" => (mainline::update, &["--repo"], 0),
         "shell" => (shell, &[], 0),
         _ => return None,
     })
@@ -352,14 +357,11 @@ fn short(path: &str) -> String {
 fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
     let (path, name) = (fs::canonicalize(word).ok(), word.to_string_lossy());
     let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let is = |r: &Repo, t: &Tree| {
-        t.name == name
-            || t.branch.as_deref() == Some(&name)
-            || format!("{}/{}", r.name(), t.name) == name
-            || t.path == word
-            || path.as_ref() == Some(&t.path)
-    };
-    trees.filter(|(r, t)| is(r, t)).collect()
+    trees.filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect()
+}
+
+fn named(repo: &Repo, tree: &Tree, name: &str) -> bool {
+    tree.name == name || tree.branch.as_deref() == Some(name) || format!("{}/{}", repo.name(), tree.name) == name
 }
 
 /// The one that was found, or a failure that lists what matched.
@@ -386,7 +388,8 @@ fn one<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'
 
 fn go(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
-    let mut found = exact(&repos, word);
+    let all = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+    let mut found: Vec<_> = all.filter(|(r, t)| named(r, t, &word.to_string_lossy())).collect();
     // A part finds linked worktrees first: the name of a main checkout is also in REPO/NAME of all of its worktrees.
     let part = word.to_string_lossy().to_lowercase();
     for main_checkout in [false, true] {

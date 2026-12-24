@@ -70,6 +70,11 @@ def edited_in_ignored_folder(r, w): add_text(w / "logs/kept.txt")
 @case("untracked", ["u.txt"])
 def untracked(r, w): put(w / "u.txt", "u\n")
 
+@case("untracked", ["new/one.txt", "new/deep/two.txt"])
+def untracked_folder(r, w):
+    put(w / "new/one.txt", "1\n")
+    put(w / "new/deep/two.txt", "2\n")
+
 @case("untracked", ["u.txt"])
 def untracked_hidden_by_a_setting(r, w):
     r.git("config", "status.showUntrackedFiles", "no")
@@ -144,6 +149,10 @@ def detached_commits(r, w):
     r.git("checkout", "-q", "--detach", cwd=w)
     r.commit(w, own__txt="own\n")
 
+@case("commits")
+def commit_on_a_ref_of_its_own(r, w):
+    r.git("update-ref", "refs/worktree/keep", r.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "own"), cwd=w)
+
 @case("operation", extra=["commits"])
 def rebase_stopped(r, w):
     r.commit(w, one__txt="1\n")
@@ -159,6 +168,12 @@ def in_conflict(r, w, *command):
 
 @case("operation changed", ["a.txt"], ["commits"])
 def merge_conflict(r, w): in_conflict(r, w, "merge", "main")
+
+@case("operation", extra=["commits"])
+def am_stopped(r, w):
+    in_conflict(r, w, "status")
+    patch = put(r.world.dir / "patch", r.git("format-patch", "-1", "--stdout", "main") + "\n")
+    true(r.git("am", "-q", patch, cwd=w, ok=False)[0] != "0", "fixture: git am stops")
 
 @case("operation changed", ["a.txt"], ["commits"])
 def cherry_pick_conflict(r, w): in_conflict(r, w, "cherry-pick", "main")
@@ -373,11 +388,11 @@ def name_of_a_worktree(world, how):
 FORMS = {"option first": "remove --force w", "json first": "--json remove w --force", "relative path": "remove .github/worktrees/w --force",
          "dot path": "remove ./dir/../.github/worktrees/w --force", "trailing slash": "remove {w}/ --force", "through a link": "remove {link}/w --force",
          "a link to it": "remove {link}/w-link --force", "a folder inside it": "remove {w}/dir --force", "two dashes": "remove --force -- w",
-         "another case": "remove W --force"}
+         "another case": "remove W --force", "path in another case": "remove {link}/W --force"}
 
 @check("remove", "rule", *FORMS)
 def form_of_use(world, form):
-    """The ADRs do not say which of these forms work. Either way only w may go, or nothing."""
+    """A folder inside a worktree is not the worktree, and letter case counts. All other forms name w."""
     r, w = one(world)
     r.wt("w2")
     put(w / ".env", "test value\n")
@@ -386,8 +401,8 @@ def form_of_use(world, form):
     (w.parent / "w-link").symlink_to(w)
     before = r.everything()
     args = [a.format(w=w, link=link) for a in FORMS[form].split()]
-    code, out, err = world.run([lib.WTT, *args, *([] if "--json" in args else ["--json"])], cwd=r.path)
-    true(code in (0, 1, 2), "an exit code of ours", (code, out, err))
+    code, out, err = world.run([lib.WTT, "--json", *(a for a in args if a != "--json")], cwd=r.path)
+    same(code, 1 if "case" in form or "inside" in form else 0, f"the exit code of {form}: {out}{err}")
     true(link.is_symlink() and (w.parent / "w-link").is_symlink(), "the links stay")
     if code:
         return same(r.everything(), before, "a refused form changes nothing")
@@ -407,11 +422,12 @@ def remove_and_restore_from(world, place):
     same(r.everything(), before, "the repository after both")
 
 @check("purge", "rule")
-def days_without_purge_deletes_nothing(world):
+def wrong_days_delete_nothing(world):
     r = world.repo()
     i = aged(world, r, 100)[100]
-    world.run([lib.WTT, "trash", "--days", "0", "--json"])
-    same(trash_ids(world), [i], "only --purge deletes")
+    for line in ("--days 0", "--purge --days -1", "--purge --days 1.5", "--purge --days soon"):
+        world.wtt("trash", *line.split(), code=2)
+        same(trash_ids(world), [i], f"{line} is wrong usage and deletes nothing")
 
 @check("remove", "rule")
 def name_of_two_worktrees(world):
@@ -438,6 +454,7 @@ def a_removal_leaves_the_rest_alone(world):
     for d in (before, after):
         d["worktrees"] = {p: d["worktrees"][p] for p in (str(r.path), str(side))}
     before["refs"].pop("refs/heads/w")
+    before["reflogs"].pop("w")
     before.pop(str(w))
     main = before[str(r.path)]
     main["status"] = main["status"].replace("! .github/worktrees/w/\0", "")
@@ -539,10 +556,11 @@ def restore_after_an_attack(world, attack):
 
 def a_file(r, w): put(w, "mine\n")
 def a_folder(r, w): put(w / "mine.txt", "mine\n")
+def an_empty_folder(r, w): w.mkdir()
 def a_dangling_link(r, w): w.symlink_to("nowhere")
 def the_branch(r, w): r.git("branch", "w", r.commit(z__txt="z\n"))
 
-TAKEN = {f.__name__: f for f in (a_file, a_folder, a_dangling_link, the_branch)}
+TAKEN = {f.__name__: f for f in (a_file, a_folder, an_empty_folder, a_dangling_link, the_branch)}
 
 @check("restore", "rule", *TAKEN)
 def restore_refuses_when_taken_by(world, what):
@@ -570,7 +588,24 @@ def restore_when_the_branch_is_back_at_the_same_commit(world):
     before = r.everything()
     t = remove(world, r, w)["removed"]
     r.git("branch", "w", t["head"])
-    comes_back(world, r, t, before)
+    world.wtt("restore", t["id"])
+    after = r.everything()
+    # Whose reflog a branch made by hand keeps is not said.
+    for d in (before, after):
+        d.pop("reflogs")
+    same(after, before, "the repository after the restore")
+
+@check("restore", "rule", "merged", "squashed")
+def a_finished_one_is_finished_again(world, how):
+    r = world.repo()
+    w = r.merged("w") if how == "merged" else r.wt("w", own=True)
+    if how == "squashed":
+        r.squash("w")
+    before = r.everything()
+    for _ in range(2):
+        t = remove(world, r, w)["removed"]
+        comes_back(world, r, t, before)
+        same([(x["state"], x["finished"]) for x in world.wtt("list")["worktrees"]], [(how, True)], "the state after a restore")
 
 @check("restore", "live")
 def a_rebase_goes_on_after_a_restore(world):
@@ -686,14 +721,14 @@ def a_cut_off_removal_is_removed_again(world):
     world.wtt("trash", "--purge")
     comes_back(world, r, a["removed"], before)
 
-@check("restore", "rule", "removal", "restore")
+@check("restore", "rule", "removal, by its ID", "removal, by its name", "restore, by its name")
 def a_cut_off_step_is_restored(world, what):
     r, w, t, before = cut_off(world)
-    if what == "restore":
+    if what.startswith("restore"):
         t = remove(world, r, w, "--force")["removed"]
         os.rename(r.path / ".git/worktree-trash" / str(t["id"]), w)
         r.git("worktree", "repair", w)
-    comes_back(world, r, t, before)
+    comes_back(world, r, t if "ID" in what else {**t, "id": "w"}, before)
 
 def attempt(world, delay, *args):
     """Runs wtt, kills it alone after a while, and waits for the git it may have started. Gives the time it took."""
@@ -728,7 +763,7 @@ def killed(world, what):
     before = r.everything()
     trashed = lambda: world.wtt("remove", w, "--force")["removed"]["id"]
     step = lambda: ("remove", w, "--force") if what == "remove" else ("restore", trashed())
-    again = lambda: ids[0] if ids else command[1] if what == "restore" else trashed()
+    again = lambda: ids[0] if ids else command[1] if what == "restore" else "w"
     usual = attempt(world, lib.LIMIT, *step())
     rng = random.Random(lib.OPTIONS.seed)
     for i in range(10):

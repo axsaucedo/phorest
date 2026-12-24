@@ -991,12 +991,14 @@ def go():
     odd = worktree(s, "Ünï x", "-b", "odd")
     det = worktree(s, "loose", "--detach")
     for part, want in {"log": log, "login": login, "feat/sign-in": login, "SIGN": login, "shop/cart": cart, "store/cart": cart2, "E/CART": cart2,
-                       "ünï": odd, "oos": det, "shop": r, str(login): login, "store/.github/worktrees/cart": cart2}.items():
+                       "ünï": odd, "oos": det, "shop": r}.items():
         same(answer(p, "go", part), {"path": str(want)}, part)
         out = wtt(p, "go", part)
         same((out.returncode, out.stdout.decode()), (0, f"{want}\n"), part)
-    same(answer(p, "go", ".", cwd=cart), {"path": str(cart)})
-    for part, want in {"cart": [cart, cart2], "lo": [login, log, det], "nowhere": [], "logi/": []}.items():
+    # It takes no path, so the folder it runs in never changes the answer.
+    for part, cwd in ((".", cart), ("login/", login.parent), ("../login", cart), (str(login), p), ("store/.github/worktrees/cart", p)):
+        same(answer(p, "go", part, cwd=cwd, code=1)["matches"], [], part)
+    for part, want in {"cart": [cart, cart2], "lo": [login, log, det], "nowhere": [], "logi/": [], "login/": []}.items():
         doc = answer(p, "go", part, code=1)
         same((set(doc), set(doc["matches"])), ({"error", "matches"}, set(map(str, want))), part)
         out = wtt(p, "go", part)

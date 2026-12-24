@@ -1019,3 +1019,28 @@ def go_odd():
     same(answer(p, "go", "topic"), {"path": str(w)})
     same(wtt(p, "go", "-x").stdout.decode(), f"{dash}\n")
     same(wtt(p, "go", "--", "-x").stdout.decode(), f"{dash}\n")
+
+
+@check("live", "the zsh function from wtt shell enters the worktree, and leaves everything else alone")
+def shell():
+    p = place("shell")
+    r = repo(p / "r")
+    w = worktree(r, "with space", "-b", "ws")
+    worktree(r, "a1"), worktree(r, "a2")
+    same(answer(p, "shell"), {"shell": wtt(p, "shell").stdout.decode()})
+
+    def zsh(line):
+        env = {"WTT_ROOT": str(p), "PATH": f"{lib.WTT.parent}:{lib.ENV['PATH']}"}
+        out = lib.run(["/bin/zsh", "-f", "-c", f'eval "$(wtt shell)"\n{line}\necho "[$?] $PWD"'], p, env)
+        return out.stdout.decode().rstrip("\n").split("\n"), out.stderr.decode()
+
+    same(zsh("wtt go space"), ([f"[0] {w}"], ""))
+    out, err = zsh("wtt go a")
+    same(out, [f"[1] {p}"])
+    assert "a1" in err and "a2" in err
+    out, err = zsh("wtt go space --json")
+    same((json.loads(out[0]), out[1:]), ({"path": str(w)}, [f"[0] {p}"]))
+    same(zsh("wtt nonsense")[0], [f"[2] {p}"])
+    out, _ = zsh("wtt list")
+    assert "with space" in "".join(out) and out[-1] == f"[0] {p}"
+    assert "usage" in "".join(zsh("wtt go --help")[0])

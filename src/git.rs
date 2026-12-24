@@ -188,12 +188,25 @@ impl Note {
     }
 }
 
+/// On a Mac /usr/bin/git only looks up the git of the developer tools and starts that, which takes longer than most
+/// answers. So it is looked up once. Any other git on the PATH is taken as it is.
+fn program() -> &'static Path {
+    static GIT: OnceLock<PathBuf> = OnceLock::new();
+    GIT.get_or_init(|| {
+        let folders = env::var_os("PATH").unwrap_or_default();
+        let first = env::split_paths(&folders).map(|d| d.join("git")).find(|g| g.exists());
+        let looks_up = cfg!(target_os = "macos") && first.is_some_and(|g| g == *"/usr/bin/git");
+        let real = if looks_up { read(Command::new("/usr/bin/xcrun").args(["--find", "git"])) } else { None };
+        real.map(|p| path(&p)).filter(|p| p.is_file()).unwrap_or("git".into())
+    })
+}
+
 /// git started in `dir`. The caller's GIT_DIR, GIT_INDEX_FILE and the like would point it elsewhere, so of git's
 /// variables only the ones that name settings go through.
 fn command<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Command {
     const KEPT: [&str; 5] =
         ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "GIT_EXEC_PATH"];
-    let mut c = Command::new("git");
+    let mut c = Command::new(program());
     for (k, _) in env::vars_os() {
         if k.as_bytes().starts_with(b"GIT_") && !KEPT.iter().any(|x| k == *x) {
             c.env_remove(k);

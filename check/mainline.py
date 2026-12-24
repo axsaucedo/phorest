@@ -1116,3 +1116,18 @@ def land_text():
     git(r, "remote", "remove", "origin")
     text = wtt(p, "land", "three").stdout.decode()
     assert "nothing is pushed" in text and "ahead" not in text, text
+
+
+@check("live", "somebody who switches the main checkout to another branch at the last moment does not get the landing on that branch")
+def land_switched():
+    p = cloned("land_switched")
+    r = p / "r"
+    git(r, "branch", "other"), commit(worktree(r, "w"), "new")
+    other = git(r, "rev-parse", "other")
+    write(p / "bin/git", f"""#!/bin/sh
+case "$*" in *" commit-tree "*) /usr/bin/git -C '{r}' switch -q other;; esac
+exec /usr/bin/git "$@"
+"""), (p / "bin/git").chmod(0o755)
+    doc = land(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
+    same((git(r, "branch", "--show-current"), git(r, "rev-parse", "other"), git(r, "rev-parse", "main")), ("other", other, doc["commit"]))
+    same((git(r, "status", "--porcelain"), (r / "new").exists()), ("", False))

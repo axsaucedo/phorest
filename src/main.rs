@@ -18,6 +18,7 @@ usage: wtt COMMAND [--json]
 
   list [--all] [--size] [--repo PATH]   every linked worktree; --all adds the main checkouts, --size asks du
   go PART                               the path of the worktree whose name or branch is or holds PART
+  shell                                 a zsh function that lets wtt go change the folder: eval \"$(wtt shell)\"
 
 WTT_ROOT names the folders to look in, separated by colons. Without it that is ~/Programming.";
 
@@ -51,7 +52,7 @@ fn main() {
         return;
     }
     let json = before_dashes.clone().any(|a| a == "--json");
-    if let Err(Failure(code, text, mut more)) = run(raw) {
+    if let Err(Failure(code, text, mut more)) = parse(raw).and_then(|(run, args)| run(&args)) {
         if json {
             more["error"] = text.into();
             println!("{more}");
@@ -68,27 +69,19 @@ fn main() {
     }
 }
 
-fn run(raw: Vec<OsString>) -> Result<(), Failure> {
-    let args = parse(raw)?;
-    let command = args.words.first().and_then(|c| c.to_str()).unwrap_or_default();
-    match command {
-        "list" => list(&args),
-        "go" => go(&args),
-        "" => Err(usage("a command is missing")),
-        c => Err(usage(format!("unknown command {c}"))),
-    }
+type Command = fn(&Args) -> Result<(), Failure>;
+
+/// What runs a command, which options it takes, and how many words after its name.
+fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
+    Some(match name {
+        "list" => (list, &["--all", "--size", "--repo"], 0),
+        "go" => (go, &[], 1),
+        "shell" => (shell, &[], 0),
+        _ => return None,
+    })
 }
 
-/// Which options a command takes, and how many words after its name.
-fn takes(command: &str) -> (&'static [&'static str], usize) {
-    match command {
-        "list" => (&["--all", "--size", "--repo"], 0),
-        "go" => (&[], 1),
-        _ => (&[], 0),
-    }
-}
-
-fn parse(raw: Vec<OsString>) -> Result<Args, Failure> {
+fn parse(raw: Vec<OsString>) -> Result<(Command, Args), Failure> {
     let mut args = Args::default();
     let mut options = Vec::new();
     let mut raw = raw.into_iter();
@@ -115,18 +108,15 @@ fn parse(raw: Vec<OsString>) -> Result<Args, Failure> {
             _ => args.words.push(a),
         }
     }
-    let command = args.words.first().map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
-    let (known, words) = takes(&command);
-    if known.is_empty() && words == 0 {
-        return Ok(args); // run() says that the command is unknown
-    }
+    let name = args.words.first().ok_or_else(|| usage("a command is missing"))?.to_string_lossy().into_owned();
+    let (run, known, words) = command(&name).ok_or_else(|| usage(format!("unknown command {}", plain(&name))))?;
     if let Some(o) = options.iter().find(|o| !known.contains(&o.as_str())) {
-        return Err(usage(format!("{command} does not take {o}")));
+        return Err(usage(format!("{name} does not take {o}")));
     }
     if args.words.len() != words + 1 {
-        return Err(usage(format!("{command} takes {words} names, not {}", args.words.len() - 1)));
+        return Err(usage(format!("{name} takes {}, not {}", count(words, "name"), args.words.len() - 1)));
     }
-    Ok(args)
+    Ok((run, args))
 }
 
 /// The repositories to look at. One that git cannot read is named on stderr and left out.
@@ -334,6 +324,32 @@ fn go(args: &Args) -> Result<(), Failure> {
         println!("{}", json!({ "path": path.to_string_lossy() }));
     } else {
         println!("{}", path.display());
+    }
+    Ok(())
+}
+
+/// A program cannot change the folder of the shell that started it, a function can. What `wtt go` prints is not always a
+/// folder: with --json or --help it is shown as it is.
+const SHELL: &str = r#"wtt() {
+  if [[ $1 != go ]]; then
+    command wtt "$@"
+    return
+  fi
+  local out
+  out=$(command wtt "$@") || { local code=$?; [[ -n $out ]] && print -r -- "$out"; return $code; }
+  if [[ -d $out ]]; then
+    builtin cd -- "$out"
+  else
+    print -r -- "$out"
+  fi
+}"#;
+
+fn shell(args: &Args) -> Result<(), Failure> {
+    let text = format!("{SHELL}\n");
+    if args.json {
+        println!("{}", json!({ "shell": text }))
+    } else {
+        print!("{text}")
     }
     Ok(())
 }

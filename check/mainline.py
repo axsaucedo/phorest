@@ -1,10 +1,11 @@
-"""Phase 3: update and new, against a twin where plain git does the same.
+"""Phase 3: update, new and land, against a twin where plain git does the same.
 
 Somebody else really pushes to a bare repository that both twins call origin. Then wtt runs in one and git in the other.
 """
 
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -12,7 +13,9 @@ import time
 from pathlib import Path
 
 import lib
-from lib import answer, check, commit, git, on_terminal, place, repo, same, worktree, write, wtt
+from effects import Cut, back, purged, trash, whole
+from facts import snapshot, started
+from lib import answer, check, commit, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
 
 NEVER = "--ff-only", "--no-overwrite-ignore", "--no-autostash"
 
@@ -583,3 +586,126 @@ def new_text():
     lines = lib.cells(on_terminal(p, "new", "b", cwd=p / "r", env={"PH_PANE": "x"}))
     text = "".join(c[0] for c in lines[0])
     same((text, {c[1] for c in lines[0]}), (f"{p}/r/.github/worktrees/b", {(184, 44, 255)}))
+
+
+# Landing
+
+
+# With the same dates a merge commit of wtt and one of plain git are the same commit, down to its hash.
+DATES = {f"GIT_{x}_DATE": "1700000000 +0000" for x in ("AUTHOR", "COMMITTER")}
+
+
+def land(p, name="w", code=0, **kw):
+    doc = answer(p, "land", name, code=code, env={**DATES, **kw.pop("env", {})}, **kw)
+    if not code:
+        same(set(doc), {"commit", "removed", "purged"})
+    return doc
+
+
+def twin_of(p):
+    return moved(p, place(f"{p.name}_twin"))
+
+
+def plain_land(q, branch="w", at=None, folder="w"):
+    """What a person does with plain git, in the checkout of main."""
+    r = q / "r"
+    at = at or r
+    if (q / "origin.git").exists() and git(r, "remote"):
+        git(r, "fetch", "-q", "origin"), git(at, "merge", "-q", "--ff-only", "origin/main", ok=False)
+    git(at, "merge", "-q", "--no-ff", "--no-edit", branch, env=DATES)
+    git(r, "worktree", "remove", f".github/worktrees/{folder}"), git(r, "branch", "-qD", branch)
+    return git(r, "rev-parse", "main")
+
+
+def share_origin(p, q):
+    shutil.rmtree(q / "origin.git"), shutil.copytree(p / "origin.git", q / "origin.git")
+
+
+def merges(r):
+    """The merge commits that main has."""
+    return git(r, "rev-list", "--merges", "main").split()
+
+
+def unchanged(p, before, what=""):
+    same(differ(state(p, remotes=False), before), {}, what)
+
+
+def real_work(p):
+    """A worktree w on the branch feat/w with several commits of all kinds, and a main checkout that is in use."""
+    r = p / "r"
+    w = worktree(r, "w", "-b", "feat/w")
+    commit(w, "sub/deep/new", "new\n"), commit(w, "a.txt", lib.LINES.replace("line 3\n", "line 3 by the branch\n"))
+    write(w / "run.sh", "#!/bin/sh\n"), (w / "run.sh").chmod(0o755), (w / "link").symlink_to("a.txt"), (w / "bin").write_bytes(bytes(range(256)))
+    git(w, "add", "."), git(w, "commit", "-qm", "a script, a link and bytes")
+    write(w / "node_modules/x")
+    commit(worktree(r, "stay"), "stay"), write(r / ".github/worktrees/stay/a.txt", "edited\n")
+    write(r / "b.txt", "edited\n"), write(r / "loose"), write(r / ".env", "SECRET=1\n")
+    return w
+
+
+@check("live", "real work lands while somebody else pushes, and all is as after a plain pull, merge --no-ff and worktree remove")
+def land_event():
+    p = cloned("land_event")
+    r = p / "r"
+    w = real_work(p)
+    want, q = whole(r, w), twin_of(p)
+    theirs = push(p, {"theirs": "x\n", "a.txt": lib.LINES.replace("line 17\n", "line 17 by somebody else\n")})
+    share_origin(p, q)
+    tip, origin = git(w, "rev-parse", "HEAD"), git(p / "origin.git", "for-each-ref")
+    doc = land(p)
+    same(doc["commit"], git(r, "rev-parse", "main"))
+    same(git(r, "log", "-1", "--format=%P|%an|%ae|%cn|%B", "main"), f"{theirs} {tip}|t|t@t|t|Merge branch 'feat/w'\n")
+    same((doc["removed"]["path"], doc["removed"]["branch"], doc["removed"]["head"], doc["purged"]), (str(w), "feat/w", tip, []))
+    same(git(p / "origin.git", "for-each-ref"), origin, "nothing is pushed")
+    same(doc["commit"], plain_land(q, "feat/w"), "the very same commit as that of plain git")
+    # It can come back, and then there is nothing more to merge.
+    same(answer(p, "restore", doc["removed"]["id"]), {"path": str(w), "branch": "feat/w"})
+    same({k: v for k, v in whole(r, w).items() if k.startswith("file ")}, {k: v for k, v in want.items() if k.startswith("file ")})
+    same(land(p)["commit"], None)
+    answer(p, "trash", "--purge", "--days", "0")
+    same(differ(state(p), state(q)), {})
+    same(git(r, "fsck", "--no-dangling"), "")
+
+
+CHANGING = r"^lsof| fetch | merge-tree --write-tree --name-only | commit-tree | merge --ff-only | update-ref | worktree (?!list)"
+
+
+def land_again(p, what):
+    """The second run after a cut. It ends the job, unless the first one had come to its end and only not said so."""
+    r = lib.run([lib.WTT, "land", "w", "--json"], p, {"WTT_ROOT": str(p), **DATES})
+    if r.returncode:
+        assert b"in the trash already" in r.stdout, f"{what}: {r.stdout.decode()}"
+    held = trash(p)
+    same([t["path"] for t in held], [str(p / "r/.github/worktrees/w")], what)
+    return held[0]
+
+
+@check("live", "a landing killed at any git call that changes something is ended by a second run, with one merge commit and no more")
+def land_killed():
+    base = cloned("land_killed")
+    write(base / "r/b.txt", "edited\n")
+    w = worktree(base / "r", "w")
+    commit(w, "new"), commit(w, "a.txt", lib.LINES.replace("line 3\n", "mine\n"))
+    push(base, {"theirs": "x\n"})
+    q = twin_of(base)
+    plain_land(q)
+    want = state(q)
+    p = moved(base, place("land_killed_0"))
+    cut = Cut(p)
+    cut.env |= DATES
+    calls = cut(p, "land", "w")
+    points = [(i + 1, when) for i, c in enumerate(calls) if re.search(CHANGING, c) for when in ("before", "after")] + [(len(calls), "after")]
+    for word in ("fetch", "merge-tree --write-tree --name-only", "commit-tree", "merge --ff-only", "worktree lock", "update-ref -d"):
+        assert any(word in calls[at - 1] for at, _ in points), f"{word} is not among {calls}"
+    for i, (at, when) in enumerate(points):
+        shutil.rmtree(p)
+        p = moved(base, place(f"land_killed_{i + 1}"))
+        cut = Cut(p)
+        cut.env |= DATES
+        what = f"killed {when} {calls[at - 1]!r}"
+        cut(p, "land", "w", at=at, when=when)
+        t = land_again(p, what)
+        same(len(merges(p / "r")), 1, what)
+        answer(p, "trash", "--purge", "--days", "0")
+        assert purged(t), what
+        same(differ(state(p), want), {}, what)

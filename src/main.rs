@@ -1,0 +1,429 @@
+//! wtt: every git worktree of every repository, from one program.
+
+mod facts;
+mod git;
+mod look;
+
+use facts::{Facts, State};
+use git::{Repo, Tree};
+use look::{AMBER, DIM, Ink, Line, Span, To, plain, span};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs, process};
+
+const USAGE: [(&str, &str); 5] = [
+    ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
+    ("", "--all: the main checkouts as well"),
+    ("go PART", "the path of the one that matches"),
+    ("diff WORKTREE [--patch]", "what it changed since it left main"),
+    ("shell", "eval \"$(wtt shell)\" lets wtt go cd"),
+];
+
+fn print_usage(to: To) {
+    let rows = USAGE.iter().map(|(c, what)| vec![span(Ink::Glow, *c), span(Ink::Text, *what)]).collect();
+    let mut lines = vec![Line::Title("usage: wtt COMMAND [--json]".into())];
+    lines.extend(look::table(rows, &[], &[1], to.room()).into_iter().map(Line::Row));
+    look::panel(to, lines, span(DIM, "looks in WTT_ROOT, or in ~/Programming"));
+}
+
+/// Why the program ends without doing what was asked: the exit code, the text, and more fields for --json.
+struct Failure(i32, String, Value);
+
+fn failed(text: impl Into<String>) -> Failure {
+    Failure(1, text.into(), json!({}))
+}
+
+fn usage(text: impl Into<String>) -> Failure {
+    Failure(2, text.into(), json!({}))
+}
+
+#[derive(Default)]
+struct Args {
+    json: bool,
+    all: bool,
+    size: bool,
+    patch: bool,
+    repo: Option<PathBuf>,
+    words: Vec<OsString>,
+}
+
+fn main() {
+    // Rust ignores SIGPIPE, and then `wtt list | head` ends in a panic.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    let raw: Vec<OsString> = env::args_os().skip(1).collect();
+    let before_dashes = raw.iter().take_while(|a| *a != "--");
+    let json = before_dashes.clone().any(|a| a == "--json");
+    look::PLAIN.store(json, Ordering::Relaxed);
+    if before_dashes.clone().any(|a| a == "--help" || a == "-h") {
+        return print_usage(To::Out);
+    }
+    if let Err(Failure(code, text, mut more)) = parse(raw).and_then(|(run, args)| run(&args)) {
+        if json {
+            more["error"] = text.into();
+            println!("{more}");
+        } else {
+            let matches: Vec<&str> =
+                more["matches"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if matches.len() > 1 {
+                let mut lines = vec![Line::Title(format!("wtt: {text}"))];
+                lines.extend(matches.iter().map(|p| Line::Row(span(Ink::Glow, plain(p)))));
+                look::panel(To::Err, lines, number_of(matches.len(), "worktree"));
+            } else {
+                complain(&text);
+                matches.iter().for_each(|p| look::line(To::Err, &span(DIM, format!("  {}", plain(p)))));
+            }
+            if code == 2 {
+                print_usage(To::Err);
+            }
+        }
+        process::exit(code);
+    }
+}
+
+/// Red is for this alone: something went wrong.
+fn complain(text: &str) {
+    look::line(To::Err, &[(look::RED, "wtt: ".to_string()), (Ink::Text, text.to_string())]);
+}
+
+type Command = fn(&Args) -> Result<(), Failure>;
+
+/// What runs a command, which options it takes, and how many words after its name.
+fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
+    Some(match name {
+        "list" => (list, &["--all", "--size", "--repo"], 0),
+        "go" => (go, &[], 1),
+        "diff" => (diff, &["--patch"], 1),
+        "shell" => (shell, &[], 0),
+        _ => return None,
+    })
+}
+
+fn parse(raw: Vec<OsString>) -> Result<(Command, Args), Failure> {
+    let mut args = Args::default();
+    let mut options = Vec::new();
+    let mut raw = raw.into_iter();
+    while let Some(a) = raw.next() {
+        match a.to_str() {
+            Some("--") => args.words.extend(raw.by_ref()),
+            Some("--json") => args.json = true,
+            Some(o) if o.starts_with("--") => {
+                match o {
+                    "--all" => args.all = true,
+                    "--size" => args.size = true,
+                    "--patch" => args.patch = true,
+                    "--repo" => {
+                        args.repo = Some(
+                            raw.next()
+                                .filter(|p| !p.as_encoded_bytes().starts_with(b"--"))
+                                .ok_or_else(|| usage("--repo needs a path"))?
+                                .into(),
+                        )
+                    }
+                    _ => return Err(usage(format!("unknown option {o}"))),
+                }
+                options.push(o.to_string());
+            }
+            _ => args.words.push(a),
+        }
+    }
+    let name = args.words.first().ok_or_else(|| usage("a command is missing"))?.to_string_lossy().into_owned();
+    let (run, known, words) = command(&name).ok_or_else(|| usage(format!("unknown command {}", plain(&name))))?;
+    if let Some(o) = options.iter().find(|o| !known.contains(&o.as_str())) {
+        return Err(usage(format!("{name} does not take {o}")));
+    }
+    if args.words.len() != words + 1 {
+        return Err(usage(format!("{name} takes {}, not {}", count(words, "name"), args.words.len() - 1)));
+    }
+    Ok((run, args))
+}
+
+/// The repositories to look at. One that git cannot read is named on stderr and left out.
+fn repos(only: Option<&PathBuf>, all: bool) -> Result<Vec<Repo>, Failure> {
+    let mut found = match only {
+        Some(p) => vec![git::discover(p).ok_or_else(|| failed(format!("{}: no repository there", p.display())))?],
+        None => {
+            let home = || env::home_dir().map(|h| h.join("Programming").into_os_string());
+            let mut found = git::walk(&env::var_os("WTT_ROOT").or_else(home).unwrap_or_default());
+            found.extend(env::current_dir().ok().and_then(|d| git::discover(&d)));
+            found
+        }
+    };
+    found.sort();
+    found.dedup();
+    found.retain(|common| all || git::has_linked(common));
+    let opened = git::parallel(&found, |common| git::open(common));
+    Ok(opened.into_iter().filter_map(|r| r.map_err(|e| complain(&plain(&e))).ok()).collect())
+}
+
+#[derive(Serialize)]
+struct List {
+    worktrees: Vec<Facts>,
+}
+
+fn list(args: &Args) -> Result<(), Failure> {
+    // Before the first git, not beside it: a git that ends while lsof looks can lose its parent, and then it does not
+    // look like one of ours but like a program in the worktree.
+    let programs = facts::programs();
+    let repos = repos(args.repo.as_ref(), args.all)?;
+    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+    let trees: Vec<_> = trees.filter(|(_, t)| args.all || !t.main_checkout).collect();
+    let registered = repos.iter().flat_map(|r| &r.trees).filter(|t| !t.main_checkout);
+    let registered: Vec<&Path> = registered.map(|t| t.path.as_path()).collect();
+    let worktrees = git::parallel(&trees, |(r, t)| {
+        let mut f = facts::facts(r, t, &registered, programs.as_ref());
+        f.size = if args.size { facts::size(&t.path) } else { None };
+        f
+    });
+    if args.json {
+        println!("{}", serde_json::to_string(&List { worktrees }).unwrap_or_default());
+    } else {
+        print_list(&worktrees, args.size);
+    }
+    Ok(())
+}
+
+fn print_list(all: &[Facts], sizes: bool) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let number = |sign, n: Option<u64>| match n {
+        Some(0) => (DIM, format!("{sign}0")),
+        n => (Ink::Text, n.map_or("?".to_string(), |n| format!("{sign}{n}"))),
+    };
+    let row = |w: &Facts| {
+        let state = serde_json::to_value(w.state).ok().and_then(|s| Some(s.as_str()?.to_string())).unwrap_or_default();
+        let ink = match w.state {
+            State::Merged | State::Squashed => look::GREEN,
+            State::Open | State::Main => Ink::Text,
+            _ => DIM,
+        };
+        let mut row = vec![
+            span(Ink::Glow, plain(&w.name)),
+            span(Ink::Text, plain(w.branch.as_deref().unwrap_or("-"))),
+            span(ink, state),
+            span(DIM, w.committed.map_or("?".into(), |c| age(now - c))),
+            vec![number('+', w.ahead), (Ink::Text, " ".into()), number('-', w.behind)],
+        ];
+        if sizes {
+            row.push(span(Ink::Text, w.size.map_or("?".into(), human)));
+        }
+        row.push(notes(w));
+        row
+    };
+    let notes = if sizes { 6 } else { 5 };
+    let rows =
+        look::table(all.iter().map(row).collect(), if sizes { &[3, 5] } else { &[3] }, &[0, 1, notes], To::Out.room());
+    let mut lines = Vec::new();
+    for (i, (w, row)) in all.iter().zip(rows).enumerate() {
+        if i == 0 || all[i - 1].repo != w.repo {
+            lines.push(Line::Title(short(&w.repo)));
+        }
+        lines.push(Line::Row(row));
+    }
+    let mut foot = number_of(all.len(), "worktree");
+    let finished = all.iter().filter(|w| w.finished).count();
+    foot.extend([(DIM, ", ".into()), (Ink::Glow, finished.to_string()), (DIM, " finished".into())]);
+    if sizes {
+        // The size of a main checkout holds that of the worktrees inside it.
+        let inside = |w: &Facts| all.iter().any(|o| o.path != w.path && Path::new(&w.path).starts_with(&o.path));
+        let total = all.iter().filter(|w| !inside(w)).filter_map(|w| w.size).sum();
+        foot.extend([(DIM, ", ".into()), (Ink::Glow, human(total)), (DIM, " on disk".into())]);
+    }
+    look::panel(To::Out, lines, foot);
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The same for the foot of a frame, where the number is what matters.
+fn number_of(n: usize, what: &str) -> Vec<Span> {
+    let text = count(n, what);
+    let (number, word) = text.split_at(text.find(' ').unwrap_or(0));
+    vec![(Ink::Glow, number.to_string()), (DIM, word.to_string())]
+}
+
+/// What is in the way of removing it, in a few words. The names are in the JSON.
+fn notes(w: &Facts) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    for b in w.blockers.iter().filter(|b| b.kind != "main") {
+        if !out.is_empty() {
+            out.push((DIM, ", ".into()));
+        }
+        if let ("busy", Some(programs)) = (b.kind, &w.busy) {
+            out.push((AMBER, "busy:".into()));
+            for p in programs {
+                out.extend([(Ink::Text, " ".to_string())]);
+                out.extend(p.state.as_deref().and_then(look::mark).map(|(ink, mark)| (ink, format!("{mark} "))));
+                out.push((AMBER, format!("{} {}", plain(&p.program), p.pid)));
+            }
+            continue;
+        }
+        let text = match (b.kind, b.names.len()) {
+            ("commits", n) => format!("{} only here", count(n, "commit")),
+            ("missing", _) => "missing".to_string(),
+            ("other-disk", _) => "on another disk".to_string(),
+            ("nested", n) => format!("{} inside", count(n, "worktree")),
+            ("operation" | "locked" | "unknown", _) => format!("{}: {}", b.kind, plain(&b.names.join(", "))),
+            (kind, n) => format!("{n} {kind}"),
+        };
+        out.push((AMBER, text));
+    }
+    out
+}
+
+/// How long ago, in the largest unit that fits.
+fn age(seconds: i64) -> String {
+    const UNITS: [(i64, i64, &str); 6] = [
+        (3600, 60, "m"),
+        (86400, 3600, "h"),
+        (14 * 86400, 86400, "d"),
+        (63 * 86400, 7 * 86400, "w"),
+        (365 * 86400, 30 * 86400, "mo"),
+        (i64::MAX, 365 * 86400, "y"),
+    ];
+    if seconds < 60 {
+        return "now".into();
+    }
+    UNITS.iter().find(|u| seconds < u.0).map_or(String::new(), |(_, unit, name)| format!("{}{name}", seconds / unit))
+}
+
+fn human(bytes: u64) -> String {
+    let (mut n, mut unit) = (bytes as f64 / 1024.0, 0);
+    while n >= 1000.0 && unit < 3 {
+        n /= 1024.0;
+        unit += 1;
+    }
+    format!("{n:.*}{}", if n < 10.0 && unit > 0 { 1 } else { 0 }, ["K", "M", "G", "T"][unit])
+}
+
+/// The path with ~ for the home folder.
+fn short(path: &str) -> String {
+    let home = env::home_dir().and_then(|h| Path::new(path).strip_prefix(h).ok().map(|p| format!("~/{}", p.display())));
+    plain(&home.unwrap_or_else(|| path.to_string()))
+}
+
+/// The worktrees that go by exactly this name, branch, REPO/NAME or path.
+fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
+    let (path, name) = (fs::canonicalize(word).ok(), word.to_string_lossy());
+    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+    let is = |r: &Repo, t: &Tree| {
+        t.name == name
+            || t.branch.as_deref() == Some(&name)
+            || format!("{}/{}", r.name(), t.name) == name
+            || t.path == word
+            || path.as_ref() == Some(&t.path)
+    };
+    trees.filter(|(r, t)| is(r, t)).collect()
+}
+
+/// The one that was found, or a failure that lists what matched.
+fn only<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+    let word = plain(&word.to_string_lossy());
+    let paths: Vec<_> = found.iter().map(|(_, t)| t.path.to_string_lossy()).collect();
+    let text = match found {
+        [(_, t)] if t.admin.is_none() => format!("the folder of {word} is gone or holds something else"),
+        [one] => return Ok(*one),
+        [] => format!("no worktree matches {word}"),
+        _ => format!("{word} matches more than one"),
+    };
+    Err(Failure(1, text, json!({ "matches": paths })))
+}
+
+fn go(args: &Args) -> Result<(), Failure> {
+    let (repos, word) = (repos(None, true)?, &args.words[1]);
+    let mut found = exact(&repos, word);
+    // A part finds linked worktrees first: the name of a main checkout is also in REPO/NAME of all of its worktrees.
+    let part = word.to_string_lossy().to_lowercase();
+    for main_checkout in [false, true] {
+        if found.is_empty() {
+            let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+            let holds = |r: &Repo, t: &Tree| {
+                let named = format!("{}/{}", r.name(), t.name).to_lowercase().contains(&part);
+                named || t.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
+            };
+            let live = trees.filter(|(_, t)| t.main_checkout == main_checkout && t.admin.is_some());
+            found = live.filter(|(r, t)| holds(r, t)).collect();
+        }
+    }
+    let path = &only(&found, word)?.1.path;
+    if args.json {
+        println!("{}", json!({ "path": path.to_string_lossy() }));
+    } else {
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+/// A program cannot change the folder of the shell that started it, a function can. What `wtt go` prints is not always a
+/// folder: with --json or --help it is shown as it is.
+const SHELL: &str = r#"wtt() {
+  if [[ $1 != go ]]; then
+    command wtt "$@"
+    return
+  fi
+  local out
+  out=$(command wtt "$@") || { local code=$?; [[ -n $out ]] && print -r -- "$out"; return $code; }
+  if [[ -d $out ]]; then
+    builtin cd -- "$out"
+  else
+    print -r -- "$out"
+  fi
+}"#;
+
+fn shell(args: &Args) -> Result<(), Failure> {
+    let text = format!("{SHELL}\n");
+    if args.json {
+        println!("{}", json!({ "shell": text }))
+    } else {
+        print!("{text}")
+    }
+    Ok(())
+}
+
+fn diff(args: &Args) -> Result<(), Failure> {
+    let (repos, word) = (repos(None, true)?, &args.words[1]);
+    let (repo, tree) = only(&exact(&repos, word), word)?;
+    let changes = facts::changes(repo, tree, args.patch)
+        .map_err(|e| failed(format!("{}: {e}", plain(&word.to_string_lossy()))))?;
+    if args.json {
+        println!("{}", serde_json::to_string(&changes).unwrap_or_default());
+        return Ok(());
+    }
+    let since = format!("{} since {}", count(changes.commits.len(), "commit"), &changes.base[..10]);
+    let mut lines = vec![Line::Title(plain(&format!("{}/{}: {since}", repo.name(), tree.name)))];
+    let commits = changes.commits.iter().map(|c| vec![span(DIM, &c.commit[..10]), span(Ink::Text, plain(&c.subject))]);
+    lines.extend(look::table(commits.collect(), &[], &[1], To::Out.room()).into_iter().map(Line::Row));
+    lines.push(Line::Title(format!("{} changed", count(changes.files.len(), "file"))));
+    let number = |sign, n: Option<u64>| n.map_or(String::new(), |n| format!("{sign}{n}"));
+    // Added is plain and deleted is dim: green and red mean finished and error, and nothing else.
+    let file = |f: &facts::File| {
+        let status = span(DIM, f.status.to_string());
+        let (added, deleted) = (span(Ink::Text, number('+', f.added)), span(DIM, number('-', f.deleted)));
+        vec![status, added, deleted, span(Ink::Glow, plain(&f.path))]
+    };
+    let files = look::table(changes.files.iter().map(file).collect(), &[1, 2], &[3], To::Out.room());
+    lines.extend(files.into_iter().map(Line::Row));
+    let sum = |n: fn(&facts::File) -> Option<u64>| changes.files.iter().filter_map(n).sum::<u64>();
+    let foot = [(Ink::Glow, format!("+{}", sum(|f| f.added))), (DIM, format!(" -{} lines", sum(|f| f.deleted)))];
+    look::panel(To::Out, lines, foot.to_vec());
+    let Some(patch) = &changes.patch else { return Ok(()) };
+    if !To::Out.styled() {
+        print!("\n{patch}");
+        return Ok(());
+    }
+    println!();
+    for l in patch.lines() {
+        let ink = match l.as_bytes().first() {
+            Some(b'@') => Ink::Glow,
+            Some(b'+') if !l.starts_with("+++ ") => Ink::Text,
+            Some(b' ') => Ink::Text,
+            _ => DIM,
+        };
+        // A tab is kept, any other control character could speak to the terminal.
+        look::line(To::Out, &span(ink, l.split('\t').map(plain).collect::<Vec<_>>().join("\t")));
+    }
+    Ok(())
+}

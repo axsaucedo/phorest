@@ -542,7 +542,12 @@ fn merge(repo: &Repo, branch: &str, tip: &str) -> Result<String, String> {
         return Err(format!("it conflicts with {} in {}", main.name, names.collect::<Vec<_>>().join(", ")));
     }
     let message = format!("Merge branch '{branch}'");
-    let (_, commit) = answer(&mut effect(&repo.dir, &["commit-tree", tree, "-p", onto, "-p", tip, "-m", &message]))?;
+    let mut form = vec!["commit-tree", tree, "-p", onto, "-p", tip, "-m", &message];
+    // commit-tree does not look at this setting by itself.
+    if line(&mut effect(&repo.dir, &["config", "--type=bool", "commit.gpgSign"])).as_deref() == Some("true") {
+        form.push("-S");
+    }
+    let (_, commit) = answer(&mut effect(&repo.dir, &form))?;
     let commit = commit.trim_end();
     match move_main(repo, commit) {
         (Outcome::Updated, _) => Ok(commit.to_string()),

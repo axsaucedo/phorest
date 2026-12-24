@@ -37,6 +37,9 @@ pub struct Busy {
     pub pid: u32,
     pub program: String,
     pub pane: Option<String>,
+    /// What ph says the agent in that pane does. For the text only.
+    #[serde(skip)]
+    pub state: Option<String>,
 }
 
 /// A reason not to remove a worktree, with what would be lost or what is in the way. ADR-001 lists the kinds.
@@ -334,8 +337,13 @@ fn is_cache(tree: &Path, ignored: &str) -> bool {
 /// The programs of this user that are running, with their folders and open files.
 pub struct Programs {
     list: Vec<Program>,
-    /// The folder and the name of each ph pane.
-    panes: Vec<(PathBuf, String)>,
+    panes: Vec<Pane>,
+}
+
+struct Pane {
+    folder: PathBuf,
+    name: String,
+    state: String,
 }
 
 #[derive(Default)]
@@ -388,12 +396,14 @@ pub fn programs() -> Option<Programs> {
 }
 
 /// ph knows its panes by folder only, not by process.
-fn panes() -> Option<Vec<(PathBuf, String)>> {
+fn panes() -> Option<Vec<Pane>> {
     env::var_os("PH_SOCK")?;
     let out = read(Command::new("ph").args(["ls", "--json"]).stdin(Stdio::null()))?;
     let all: Vec<serde_json::Value> = serde_json::from_slice(&out).ok()?;
-    let pane =
-        |p: &serde_json::Value| Some((fs::canonicalize(p["folder"].as_str()?).ok()?, p["pane"].as_str()?.into()));
+    let pane = |p: &serde_json::Value| {
+        let folder = fs::canonicalize(p["folder"].as_str()?).ok()?;
+        Some(Pane { folder, name: p["pane"].as_str()?.into(), state: p["state"].as_str().unwrap_or_default().into() })
+    };
     Some(all.iter().filter_map(pane).collect())
 }
 
@@ -402,14 +412,18 @@ impl Programs {
         let folder = lsof_name(path);
         let below = |p: &String| p.strip_prefix(&folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
         let here = self.list.iter().filter(|p| p.paths.iter().any(below));
-        here.map(|p| Busy { pid: p.pid, program: p.name.clone(), pane: self.pane(p) }).collect()
+        here.map(|p| {
+            let (pane, state) = self.pane(p).map(|p| (p.name.clone(), p.state.clone())).unzip();
+            Busy { pid: p.pid, program: p.name.clone(), pane, state }
+        })
+        .collect()
     }
 
     /// The pane that stands in the program's folder. With two of them there is no telling which one it is.
-    fn pane(&self, program: &Program) -> Option<String> {
+    fn pane(&self, program: &Program) -> Option<&Pane> {
         let folder = program.folder.as_ref()?;
-        let mut there = self.panes.iter().filter(|(f, _)| lsof_name(f) == *folder);
-        there.next().filter(|_| there.next().is_none()).map(|(_, name)| name.clone())
+        let mut there = self.panes.iter().filter(|p| lsof_name(&p.folder) == *folder);
+        there.next().filter(|_| there.next().is_none())
     }
 }
 
@@ -457,8 +471,8 @@ pub struct File {
     pub deleted: Option<u64>,
 }
 
-/// `patch` asks for the text of the changes too, and says whether to colour it.
-pub fn changes(repo: &Repo, tree: &Tree, patch: Option<bool>) -> Result<Changes, &'static str> {
+/// `patch` asks for the text of the changes too.
+pub fn changes(repo: &Repo, tree: &Tree, patch: bool) -> Result<Changes, &'static str> {
     let main = repo.refs().main.as_ref().ok_or("it is not known which branch is main")?;
     let head = tree.head.as_ref().ok_or("there is no commit yet")?;
     // With two mains this is the later of the two places where the branch left them.
@@ -501,13 +515,9 @@ pub fn changes(repo: &Repo, tree: &Tree, patch: Option<bool>) -> Result<Changes,
     files.extend(untracked.into_iter().map(|f| File { status: '?', ..f }));
     files.extend(repositories.into_iter().map(|path| File { path, status: '?', added: None, deleted: None }));
 
-    let patch = match patch {
-        None => None,
-        Some(color) => {
-            let form = ["--patch", if color { "--color=always" } else { "--color=never" }];
-            Some(text(&[known(&form).ok_or(failed)?, new(&form).ok_or(failed)?].concat()))
-        }
-    };
+    let form = ["--patch", "--color=never"];
+    let patch =
+        if patch { Some(text(&[known(&form).ok_or(failed)?, new(&form).ok_or(failed)?].concat())) } else { None };
     Ok(Changes { base, commits, files, patch })
 }
 

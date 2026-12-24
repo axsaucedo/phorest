@@ -1,0 +1,307 @@
+//! The look of everything wtt draws for a person: phactory's purple neon. ADR-002 says what each colour is for, and the
+//! numbers are phactory's.
+
+use std::env;
+use std::io::{IsTerminal, stderr, stdout};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set for --json, which has no colour on either stream.
+pub static PLAIN: AtomicBool = AtomicBool::new(false);
+
+/// ph and its shader turn exactly these two into light.
+const NEON: Rgb = (184, 44, 255);
+const NEON_DEEP: Rgb = (55, 13, 77);
+/// Outside of ph what glows turns through these by its place.
+const STOPS: [Rgb; 3] = [(168, 112, 255), (0, 176, 255), (255, 94, 135)];
+const SPAN: f64 = 56.0;
+
+type Rgb = (u8, u8, u8);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ink {
+    /// The terminal's own colour.
+    Text,
+    Glow,
+    /// A glow on its ground.
+    Title,
+    Is(Rgb),
+}
+
+pub const DIM: Ink = Ink::Is((138, 138, 138));
+pub const AMBER: Ink = Ink::Is((251, 183, 41));
+pub const GREEN: Ink = Ink::Is((41, 201, 121));
+pub const RED: Ink = Ink::Is((255, 92, 92));
+
+/// The mark of an agent's state, as ph names it.
+pub fn mark(state: &str) -> Option<Span> {
+    let (mark, ink) = match state {
+        "working" => ("◐", Ink::Is((79, 163, 255))),
+        "blocked" => ("▲", AMBER),
+        "done" => ("●", GREEN),
+        "idle" => ("○", DIM),
+        "error" => ("✕", RED),
+        "unknown" => ("?", Ink::Is((180, 140, 255))),
+        _ => return None,
+    };
+    Some((ink, mark.to_string()))
+}
+
+pub type Span = (Ink, String);
+
+pub fn span(ink: Ink, text: impl Into<String>) -> Vec<Span> {
+    vec![(ink, text.into())]
+}
+
+/// Where text goes. Each stream is asked by itself: `wtt go` in the zsh function has a pipe for its answer and the
+/// terminal for what went wrong.
+#[derive(Clone, Copy, PartialEq)]
+pub enum To {
+    Out,
+    Err,
+}
+
+impl To {
+    pub fn styled(self) -> bool {
+        let terminal = if self == To::Out { stdout().is_terminal() } else { stderr().is_terminal() };
+        terminal && !PLAIN.load(Ordering::Relaxed) && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+    }
+
+    fn print(self, text: &str) {
+        if self == To::Out { print!("{text}") } else { eprint!("{text}") }
+    }
+
+    /// The columns inside a frame, or None when there is no frame and nothing is cut.
+    pub fn room(self) -> Option<usize> {
+        if !self.styled() {
+            return None;
+        }
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        let fd = if self == To::Out { 1 } else { 2 };
+        let known = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0 && size.ws_col > 0;
+        Some(if known { (size.ws_col as usize).saturating_sub(4).max(8) } else { 76 })
+    }
+}
+
+pub enum Line {
+    /// The first one stands in the top line of the frame, a later one in a line across it.
+    Title(String),
+    Row(Vec<Span>),
+}
+
+/// Prints lines in a frame with `foot` in its last line. Where nothing is styled the same text comes without the frame.
+pub fn panel(to: To, lines: Vec<Line>, foot: Vec<Span>) {
+    let Some(room) = to.room() else {
+        for l in lines {
+            match l {
+                Line::Title(t) => to.print(&format!("{t}\n")),
+                Line::Row(r) => to.print(&format!("  {}\n", flat(&r).trim_end())),
+            }
+        }
+        return to.print(&format!("{}\n", flat(&foot)));
+    };
+    let foot = fit(foot, room - 2);
+    let lines: Vec<Line> = lines
+        .into_iter()
+        .map(|l| match l {
+            Line::Title(t) => Line::Title(middle(&t, room - 2)),
+            Line::Row(r) => Line::Row(fit(r, room)),
+        })
+        .collect();
+    let widths = lines.iter().map(|l| match l {
+        Line::Title(t) => width(t) + 2,
+        Line::Row(r) => width(&flat(r)),
+    });
+    let wide = widths.max().unwrap_or(0).max(width(&flat(&foot)) + 2);
+    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: env::var_os("PH_PANE").is_some() };
+    for (i, l) in lines.into_iter().enumerate() {
+        match l {
+            Line::Title(t) if i == 0 => pen.across('╭', &span(Ink::Title, format!(" {t} ")), '╮', wide),
+            Line::Title(t) => pen.across('├', &span(Ink::Title, format!(" {t} ")), '┤', wide),
+            Line::Row(r) => {
+                pen.put(Ink::Glow, "│ ");
+                r.iter().for_each(|(ink, text)| pen.put(*ink, text));
+                pen.put(Ink::Text, &" ".repeat(wide - width(&flat(&r)) + 1));
+                pen.put(Ink::Glow, "│");
+                pen.end();
+            }
+        }
+    }
+    let blank = || span(Ink::Text, " ");
+    pen.across('╰', &[blank(), foot, blank()].concat(), '╯', wide);
+    to.print(&pen.out);
+}
+
+/// Prints one line outside of a frame.
+pub fn line(to: To, spans: &[Span]) {
+    if !to.styled() {
+        return to.print(&format!("{}\n", flat(spans)));
+    }
+    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: env::var_os("PH_PANE").is_some() };
+    spans.iter().for_each(|(ink, text)| pen.put(*ink, text));
+    pen.end();
+    to.print(&pen.out);
+}
+
+/// Writes text in colour and knows the place it is at.
+struct Pen {
+    out: String,
+    x: usize,
+    y: usize,
+    ph: bool,
+}
+
+impl Pen {
+    fn put(&mut self, ink: Ink, text: &str) {
+        let mut last = None;
+        for c in text.chars() {
+            let colours = self.colours(ink);
+            if last != Some(colours) {
+                if let Some((r, g, b)) = colours.0 {
+                    self.out += &format!("\x1b[38;2;{r};{g};{b}m");
+                }
+                if let Some((r, g, b)) = colours.1 {
+                    self.out += &format!("\x1b[48;2;{r};{g};{b}m");
+                }
+                last = Some(colours);
+            }
+            self.out.push(c);
+            self.x += width(c.encode_utf8(&mut [0; 4]));
+        }
+        if ink != Ink::Text && last.is_some() {
+            self.out += "\x1b[0m";
+        }
+    }
+
+    /// The colour of the text and of the ground at this place.
+    fn colours(&self, ink: Ink) -> (Option<Rgb>, Option<Rgb>) {
+        let ground = if self.ph { NEON_DEEP } else { mix((0, 0, 0), STOPS[0], 0.3) };
+        let glow = if self.ph { NEON } else { turn(self.x, self.y) };
+        match ink {
+            Ink::Text => (None, None),
+            Ink::Glow => (Some(glow), None),
+            Ink::Title => (Some(glow), Some(ground)),
+            Ink::Is(colour) => (Some(colour), None),
+        }
+    }
+
+    /// A line of the frame with text in it.
+    fn across(&mut self, left: char, text: &[Span], right: char, wide: usize) {
+        self.put(Ink::Glow, &format!("{left}─"));
+        text.iter().for_each(|(ink, t)| self.put(*ink, t));
+        self.put(Ink::Glow, &format!("{}{right}", "─".repeat(wide + 1 - width(&flat(text)))));
+        self.end();
+    }
+
+    fn end(&mut self) {
+        self.out.push('\n');
+        (self.x, self.y) = (0, self.y + 1);
+    }
+}
+
+fn mix(a: Rgb, b: Rgb, part: f64) -> Rgb {
+    let one = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * part).round() as u8;
+    (one(a.0, b.0), one(a.1, b.1), one(a.2, b.2))
+}
+
+/// The colour of a place, so that lines that meet agree.
+fn turn(x: usize, y: usize) -> Rgb {
+    let at = ((x + y) as f64 / SPAN).fract() * 3.0;
+    mix(STOPS[at as usize], STOPS[(at as usize + 1) % 3], at.fract())
+}
+
+/// Lines up the columns of rows. `right` are those that stand on the right. In a frame the columns in `give` lose width
+/// until the row fits, the widest first. The last of them holds the most to read, so the others go down to 20 before it.
+pub fn table(rows: Vec<Vec<Vec<Span>>>, right: &[usize], give: &[usize], room: Option<usize>) -> Vec<Vec<Span>> {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let widest = |c: usize| rows.iter().map(|r| width(&flat(&r[c]))).max().unwrap_or(0);
+    let mut widths: Vec<usize> = (0..columns).map(widest).collect();
+    while room.is_some_and(|room| widths.iter().sum::<usize>() + 2 * columns.saturating_sub(1) > room) {
+        let widest = |of: &[usize], least| of.iter().copied().filter(|c| widths[*c] > least).max_by_key(|c| widths[*c]);
+        match widest(&give[..give.len() - 1], 20).or_else(|| widest(give, 8)) {
+            Some(c) => widths[c] -= 1,
+            None => break,
+        }
+    }
+    let line = |row: Vec<Vec<Span>>| {
+        let mut out = Vec::new();
+        for (c, cell) in row.into_iter().enumerate() {
+            let cell = fit(cell, widths[c]);
+            let pad = (Ink::Text, " ".repeat(widths[c] - width(&flat(&cell))));
+            if c > 0 {
+                out.push((Ink::Text, "  ".to_string()));
+            }
+            if right.contains(&c) {
+                out.push(pad);
+                out.extend(cell);
+            } else {
+                out.extend(cell);
+                out.push(pad);
+            }
+        }
+        out
+    };
+    rows.into_iter().map(line).collect()
+}
+
+fn flat(spans: &[Span]) -> String {
+    spans.iter().map(|s| s.1.as_str()).collect()
+}
+
+/// A name loses its middle, since both of its ends tell it from others. Text of several pieces loses its end.
+fn fit(spans: Vec<Span>, room: usize) -> Vec<Span> {
+    if width(&flat(&spans)) <= room {
+        return spans;
+    }
+    if let [(ink, text)] = &spans[..] {
+        return span(*ink, middle(text, room));
+    }
+    let (mut left, mut out) = (room.saturating_sub(1), Vec::new());
+    for (ink, text) in spans {
+        let part = start(text.chars(), left);
+        left -= width(&part);
+        let cut = part.len() < text.len();
+        out.push((ink, part));
+        if cut {
+            break;
+        }
+    }
+    out.push((DIM, "…".to_string()));
+    out
+}
+
+fn middle(text: &str, room: usize) -> String {
+    if width(text) <= room {
+        return text.to_string();
+    }
+    let room = room.saturating_sub(1);
+    let tail: String = start(text.chars().rev(), room / 2).chars().rev().collect();
+    format!("{}…{tail}", start(text.chars(), room - room / 2))
+}
+
+/// As many of the letters as fit.
+fn start(letters: impl Iterator<Item = char>, room: usize) -> String {
+    let mut out = String::new();
+    for c in letters {
+        out.push(c);
+        if width(&out) > room {
+            out.pop();
+            break;
+        }
+    }
+    out
+}
+
+/// A name may hold a line break, or an escape that a terminal would obey.
+pub fn plain(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+/// Columns on the screen, near enough: letters of the east take two, and an accent on its own none.
+pub fn width(text: &str) -> usize {
+    let one = |c: char| match c as u32 {
+        0x300..0x370 => 0,
+        0x1100..0x1160 | 0x2e80..0xd7a4 | 0xf900..0xfb00 | 0xff00..0xff61 | 0x1f300..0x1fb00 => 2,
+        _ => 1,
+    };
+    text.chars().map(one).sum()
+}

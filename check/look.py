@@ -81,7 +81,7 @@ def look_outside():
 def look_meaning():
     p = scene("look_meaning")
     for env in ({"PH_PANE": "x"}, {}):
-        lines = cells(on_terminal(p, "list", env=env))
+        lines = cells(on_terminal(p, "list", env=env, columns=250))  # wide, so that nothing is cut
         text = lambda colour: {"".join(c[0] for c in l if c[1] == colour).strip() for l in lines} - {""}
         same(text(GREEN), {"merged"})
         same(text(RED), set())

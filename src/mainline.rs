@@ -515,6 +515,7 @@ fn to_land(common: &Path, path: &Path, registered: &[&Path]) -> Result<(Repo, St
     let tip = repo.refs().branches.get(&branch).cloned();
     let why = match state {
         State::Merged => return Ok((repo, branch, None)),
+        State::New if tip.as_ref().is_some_and(|t| landed(&repo, &branch, t)) => return Ok((repo, branch, None)),
         State::Open => return Ok((repo, branch, tip)),
         State::New => "it has no commit of its own",
         State::Squashed => "its work is in main already, without a merge. wtt remove takes it",
@@ -523,6 +524,15 @@ fn to_land(common: &Path, path: &Path, registered: &[&Path]) -> Result<(Repo, St
         State::Main => "it is main itself",
     };
     Err(why.into())
+}
+
+/// Has main a merge of this commit under this name? The reflog does not tell when all of the branch came by cherry-pick,
+/// and then a landing that was cut off after the merge looks like a new branch.
+fn landed(repo: &Repo, branch: &str, tip: &str) -> bool {
+    let Some(main) = repo.refs().main.as_ref().and_then(|m| m.tips.first()) else { return false };
+    let range = format!("{tip}..{main}");
+    let log = read(&mut git(&repo.dir, &["log", "--merges", "--format=%P %s", &range])).unwrap_or_default();
+    text(&log).lines().any(|l| l.ends_with(&format!(" {tip} Merge branch '{branch}'")))
 }
 
 /// Makes the merge commit and moves main to it in one step, also when origin is ahead. Until then no file and no ref has

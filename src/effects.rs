@@ -203,76 +203,98 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     Ok(Removal { trashed: trashed(&repo, &at, &note), forced, branch_stays })
 }
 
-/// Puts the one whose folder is now at `path` back where it was, and says where that is and on which branch.
+/// Puts the one whose folder is now at `path` back where it was, and says where that is and which branch it is on.
 pub fn restore(common: &Path, path: &Path) -> Result<(PathBuf, Option<String>), String> {
     let _alone = alone(common)?;
     let repo = git::open(common)?;
     let mut all = repo.trash.iter().chain(&repo.trees);
     let tree = all.find(|t| t.path == path && t.note.is_some()).ok_or("it is not in the trash any more")?;
-    Ok((put_back(&repo, tree)?, tree.note.as_ref().and_then(|n| n.branch.clone())))
+    let to = put_back(&repo, tree)?;
+    let attached = tree.note.as_ref().is_some_and(|n| n.attached);
+    let on = tree.admin.as_ref().and_then(|a| on_branch(a));
+    Ok((to, on.or_else(|| tree.note.clone().and_then(|n| n.branch).filter(|_| !attached))))
 }
 
+/// The branch that HEAD is on, None if it is detached.
+fn on_branch(admin: &Path) -> Option<String> {
+    let head = fs::read(admin.join("HEAD")).ok()?;
+    Some(git::text(head.strip_prefix(b"ref: refs/heads/")?).trim_end().to_string())
+}
+
+/// Folder, branch, reflog and HEAD are looked at each by itself: a kill or a person may have left any of them undone.
 fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
     let mut note = tree.note.clone().unwrap_or_default();
     if note.purge {
         return Err("a purge of it was cut off, so it is not whole any more. wtt trash --purge ends that".into());
     }
     let admin = tree.admin.as_ref().ok_or("its folder is gone or holds something else")?;
-    let to = PathBuf::from(&note.path);
-    if tree.path != to && tree.path.parent() == Some(&repo.bin()) {
-        if to.symlink_metadata().is_ok() {
-            return Err(format!("something is at {} now. Move that away, then run this again", to.display()));
+    let in_bin = tree.path.parent() == Some(&repo.bin()) && tree.path != Path::new(&note.path);
+    let to = if in_bin { PathBuf::from(&note.path) } else { tree.path.clone() };
+    if in_bin && to.symlink_metadata().is_ok() {
+        return Err(format!("something is at {} now. Move that away, then run this again", to.display()));
+    }
+    let refs = &repo.refs().branches;
+    let on = on_branch(admin);
+    let on_it = on.is_some() && on == note.branch;
+    // A HEAD that somebody has moved on since stays where it is.
+    let attach = note.attached && note.tip.is_some() && on.is_none() && tree.head == note.head;
+    let now = note.branch.as_ref().and_then(|b| refs.get(b));
+    if let Some(branch) = &note.branch {
+        let other = now.is_some() && now != note.tip.as_ref() && !(on_it && note.tip.is_some());
+        if other && (in_bin || attach) {
+            let repo = repo.path.display();
+            return Err(format!(
+                "the branch {branch} is at another commit now. Give that one another name with \
+                 git -C '{repo}' branch -m '{branch}' NEW-NAME, then run this again"
+            ));
         }
-        let head = fs::read(admin.join("HEAD")).map_err(|e| e.to_string())?;
-        let attached = head.starts_with(b"ref:");
-        let refs = &repo.refs().branches;
-        if let Some(branch) = &note.branch {
-            let now = refs.get(branch);
-            if now.is_some() && now != note.tip.as_ref() && !(attached && note.tip.is_some()) {
-                let repo = repo.path.display();
-                return Err(format!(
-                    "the branch {branch} is at another commit now. Give that one another name with \
-                     git -C '{repo}' branch -m '{branch}' NEW-NAME, then run this again"
-                ));
-            }
-            let clash = |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/"));
-            if let Some(other) = refs.keys().find(clash) {
-                return Err(format!(
-                    "git cannot have the branch {branch} beside the branch {other}. Rename that one, then run this again"
-                ));
-            }
+        let clash = |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/"));
+        if let Some(other) = refs.keys().find(clash) {
+            return Err(format!(
+                "git cannot have the branch {branch} beside the branch {other}. Rename that one, then run this again"
+            ));
         }
-        note.done = false;
-        put(admin, &admin.join("locked"), note.reason().as_bytes())?;
-        if let (Some(branch), Some(tip)) = (&note.branch, &note.tip) {
-            let full = format!("refs/heads/{branch}");
-            if !refs.contains_key(branch) {
-                // Without an entry of its own in the reflog, so that the old one comes back as it was.
-                run(&mut git(&repo.dir, &["-c", "core.logAllRefUpdates=false", "update-ref", &full, tip, ""]))?;
-            }
-            if let (Ok(old), false) = (fs::read(admin.join(REFLOG)), attached) {
-                let file = repo.common.join("logs").join(&full);
-                // Somebody may have made the branch again, and what they did stays behind the old entries.
-                let new = fs::read(&file).unwrap_or_default();
-                if !new.starts_with(&old) {
-                    fs::create_dir_all(file.parent().unwrap_or(&file)).map_err(|e| e.to_string())?;
-                    put(admin, &file, &[old, new].concat())?;
-                }
-            }
-            if note.attached && !attached {
-                run(&mut git(&tree.path, &["symbolic-ref", "HEAD", &full]))?;
+    }
+
+    note.done = false;
+    put(admin, &admin.join("locked"), note.reason().as_bytes())?;
+    if let (Some(branch), Some(tip)) = (&note.branch, &note.tip) {
+        let full = format!("refs/heads/{branch}");
+        let file = repo.common.join("logs").join(&full);
+        let had = fs::read(&file).unwrap_or_default();
+        if now.is_none() {
+            // Without an entry of its own in the reflog, so that the old one comes back as it was.
+            run(&mut git(&repo.dir, &["-c", "core.logAllRefUpdates=false", "update-ref", &full, tip, ""]))?;
+            if !had.is_empty() {
+                put(admin, &file, &had)?;
             }
         }
+        // Somebody may have made the branch again, and what they did stays behind the old entries.
+        let old = fs::read(admin.join(REFLOG)).unwrap_or_default();
+        let ours = now.is_none() || now == Some(tip) || on_it;
+        if ours && !holds(&had, &old) {
+            fs::create_dir_all(file.parent().unwrap_or(&file)).map_err(|e| e.to_string())?;
+            put(admin, &file, &[old, had].concat())?;
+        }
+        if attach {
+            run(&mut git(&tree.path, &["symbolic-ref", "HEAD", &full]))?;
+        }
+    }
+    if in_bin {
         fs::create_dir_all(to.parent().unwrap_or(&to))
             .and_then(|()| rename(&tree.path, &to))
             .map_err(|e| format!("its folder cannot be moved to {}: {e}", to.display()))?;
     }
-    // Everything from here on is also for one that has its folder in place already.
-    let at = if tree.path.parent() == Some(&repo.bin()) { &to } else { &tree.path };
-    point(admin, at, &note)?;
-    tidy(at, admin)?;
-    run(git(&repo.dir, &["worktree", "unlock"]).arg(at))?;
-    Ok(at.clone())
+    point(admin, &to, &note)?;
+    tidy(&to, admin)?;
+    run(git(&repo.dir, &["worktree", "unlock"]).arg(&to))?;
+    Ok(to)
+}
+
+/// Is the last entry of the old reflog in the one that is there? The rest may differ, since `git gc` writes it again.
+fn holds(log: &[u8], old: &[u8]) -> bool {
+    let lines = |b: &[u8]| git::text(b).lines().map(|l| l.trim_end().to_string()).collect::<Vec<_>>();
+    lines(old).last().is_none_or(|last| lines(log).contains(last))
 }
 
 /// What the trash of one repository holds, with sizes if asked.

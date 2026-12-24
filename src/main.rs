@@ -770,6 +770,9 @@ fn restore(args: &Args) -> Result<(), Failure> {
     let (path, branch) = effects::restore(&repo.common, &tree.path)
         .map_err(|e| failed(format!("{name} is not restored: {}", plain(&e))))?;
     let path = path.to_string_lossy();
+    if let (None, Some(was)) = (&branch, tree.note.as_ref().and_then(|n| n.branch.as_ref())) {
+        look::line(To::Err, &span(DIM, format!("its HEAD has moved since, so it is not on the branch {}", plain(was))));
+    }
     if args.json {
         println!("{}", json!({ "path": path, "branch": branch }));
         return Ok(());

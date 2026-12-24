@@ -8,7 +8,7 @@ git is no reference here. It deletes ignored files, hidden edits and detached co
 
 ## What counts as only here
 
-Before a removal the tool looks for these. Each one found is a **blocker**, with a kind and the names.
+Before a removal the tool looks for these. Each one found is a **blocker**, with a kind and the names. All that apply are named, also for a main checkout.
 
 | Kind | What | Can `--force` pass it? |
 |---|---|---|

@@ -1,16 +1,55 @@
 """Intent 14: a few journeys on the screen, through a pseudo terminal. Judged by git and by stdout, not by looks."""
-import fcntl, os, pty, re, select, struct, subprocess, termios, time
+import fcntl, os, pty, re, select, signal, struct, subprocess, termios, time
 
 import lib
 import lost
 from lib import check, put, same, true
 
+SEQUENCE = re.compile(r"\x1b\[([0-9:;?<>=]*)[ -/]*([@-~])|\x1b[()].|\x1b[=>78]|([\r\n\b])|([^\x00-\x1f\x7f])")
+
+def cells(text):
+    """What a terminal shows after this text: place to character and style. Only what a list drawn line by line needs."""
+    shown, y, x, style = {}, 0, 0, {}
+    for m in SEQUENCE.finditer(text):
+        args, end, move, char = m.groups()
+        if char:
+            shown[y, x] = char, tuple(sorted(style.items()))
+            x += 1
+        elif move:
+            y, x = (y + 1, x) if move == "\n" else (y, 0 if move == "\r" else max(0, x - 1))
+        elif end and not args.startswith(("?", "<", ">", "=")):
+            n = [int(a or 0) for a in re.split("[;:]", args)]
+            one = max(1, n[0])
+            if end in "Hf":
+                y, x = one - 1, max(1, n[1] if len(n) > 1 else 1) - 1
+            elif end in "ABCDEFGd":
+                y = {"A": max(0, y - one), "B": y + one, "E": y + one, "F": max(0, y - one), "d": one - 1}.get(end, y)
+                x = {"C": x + one, "D": max(0, x - one), "E": 0, "F": 0, "G": one - 1}.get(end, x)
+            elif end in "JK":
+                gone = {0: lambda p: p >= (y, x), 1: lambda p: p <= (y, x), 2: lambda p: True}.get(n[0], lambda p: True)
+                shown = {p: c for p, c in shown.items() if not gone(p) or end == "K" and p[0] != y}
+            elif end == "m":
+                while n:
+                    code = n.pop(0)
+                    if code == 0:
+                        style = {}
+                    elif code in (38, 48):
+                        size = 4 if n[:1] == [2] else 2
+                        style[code], n = tuple(n[:size]), n[size:]
+                    elif code in (39, 49):
+                        style.pop(code - 1, None)
+                    elif 21 < code < 30:
+                        style = {k: v for k, v in style.items() if k not in {22: (1, 2)}.get(code, (code - 20,))}
+                    else:
+                        style[48 if code // 10 in (4, 10) else 38 if code > 29 else code] = code
+    return {p: c for p, c in shown.items() if c[0] != " " or c[1]}
+
 class Screen:
     """wtt with a terminal of its own. stdout is a pipe, as in a shell function that reads the path."""
 
-    def __init__(self, world, *args, whole=False, **variables):
+    def __init__(self, world, *args, whole=False, size=(40, 160), **variables):
         self.master, self.side = pty.openpty()
-        fcntl.ioctl(self.side, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        self.resize(*size)
         self.text = ""
         side = self.side
 
@@ -23,6 +62,10 @@ class Screen:
                                   stderr=side, stdout=side if whole else subprocess.PIPE, start_new_session=True, preexec_fn=own_terminal)
         world.procs.append(self.p)
 
+    def resize(self, rows, columns):
+        """The kernel tells the program with SIGWINCH, as a real terminal window does."""
+        fcntl.ioctl(self.side, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
     def read(self, seconds):
         """Takes what is drawn, so that the program never waits for us."""
         if select.select([self.master], [], [], seconds)[0]:
@@ -33,17 +76,29 @@ class Screen:
         while not answer():
             self.read(0.1)
             if time.time() > end:
-                raise lib.Wrong(f"{what}, not within {limit} s\n  seen: {self.plain()[-600:]!r}")
+                raise lib.Wrong(f"{what}, not within {limit} s\n  seen: {self.words()[-900:]!r}")
 
-    def plain(self):
-        return re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|[()].|[=>78])", "", self.text)
+    def words(self, since=0):
+        """The text on the screen now, or what was drawn on an empty one since some moment."""
+        lines = {}
+        for (y, x), (char, _) in sorted(cells(self.text[since:]).items()):
+            lines[y] = lines.get(y, "").ljust(x) + char
+        return "\n".join(lines.values())
 
-    def shows(self, word):
-        self.until(lambda: word in self.plain(), f"the screen shows {word}")
+    def shows(self, *words, since=0, limit=lib.LIMIT):
+        for word in words:
+            self.until(lambda: word in self.words(since), f"the screen shows {word}", limit)
 
-    def keys(self, text):
-        for key in text:
+    def send(self, key):
+        try:
             os.write(self.master, key.encode())
+        except OSError:
+            raise lib.Wrong(f"the program ended before the key {key!r}\n  seen: {self.text[-300:]!r}")
+
+    def keys(self, keys):
+        """A text key by key, or a list of keys, since an arrow is three bytes at once."""
+        for key in keys:
+            self.send(key)
             self.settle()
 
     def settle(self, quiet=0.7):
@@ -54,6 +109,17 @@ class Screen:
             if len(self.text) != seen:
                 seen, since = len(self.text), time.time()
 
+    def rest(self, seconds=2):
+        """Waits until the program has written nothing for so long. What still loads may take a while."""
+        end = time.time() + lib.LIMIT
+        while time.time() < end:
+            before, stop = len(self.text), time.time() + seconds
+            while time.time() < stop and len(self.text) == before:
+                self.read(0.05)
+            if len(self.text) == before:
+                return
+        raise lib.Wrong(f"with no key pressed the program never stops writing for {seconds} s\n  seen: {self.text[-300:]!r}")
+
     def ended(self):
         """Exit code and stdout, and the terminal must be as it was."""
         self.until(lambda: self.p.poll() is not None, "the program leaves")
@@ -62,7 +128,9 @@ class Screen:
         # The kernel itself sets PENDIN, 0x20000000, when a program goes back from raw mode.
         old, new = (re.sub("lflag=([0-9a-f]+)", lambda m: f"lflag={int(m[1], 16) & ~0x20000000:x}", n.read_text()) for n in self.notes)
         same(new, old, "the settings of the terminal")
-        same(self.text.count("\x1b[?1049h"), self.text.count("\x1b[?1049l"), "the other screen is left as often as entered")
+        # Every private mode that was switched must end as it was: 25 is the cursor and 7 the line wrap, both are on before.
+        modes = {n: way for m, way in re.findall(r"\x1b\[\?([\d;]+)([hl])", self.text) for n in m.split(";")}
+        same({n: way for n, way in modes.items() if way != ("h" if n in ("7", "25") else "l")}, {}, "modes of the terminal that are left switched")
         os.close(self.master)
         os.close(self.side)
         return self.p.returncode, out
@@ -105,12 +173,13 @@ def leaving_changes_nothing(world, key):
     same(s.ended(), (0, ""), "exit code and stdout")
     same(r.everything(), before, "looking changes nothing")
 
-def leave(s):
-    """A panel may still be open, so q is pressed until the program ends."""
+def leave(s, *paths):
+    """A panel may still be open, so q is pressed until the program ends. Where a path may be printed, it is given."""
     for _ in range(3):
         if s.p.poll() is None:
             s.keys("q")
-    same(s.ended(), (0, ""), "exit code and stdout")
+    code, out = s.ended()
+    true(code == 0 and out in ("", *paths), "exit code 0 and no other path on stdout", (code, out))
 
 @check("screen", "rule")
 def a_removal_and_its_restore(world):
@@ -154,6 +223,262 @@ def remove_never_forces(world):
     s.keys("xy")
     s.settle(2)
     same(r.everything(), before, "a blocked worktree stays")
+    leave(s)
+
+def opened(world, *names, **more):
+    s = Screen(world, **more)
+    s.shows(*names)
+    s.rest()
+    return s
+
+MOVES = {"j and k": ("j", "k"), "arrows": ("\x1b[B", "\x1b[A"), "C-j and C-k": ("\n", "\x0b")}
+
+@check("screen", "rule", *MOVES)
+def moving_with(world, keys):
+    """The order of the list is not promised, only that down reaches others and up goes back."""
+    r = world.repo()
+    paths = {f"{r.wt(n)}\n" for n in ("alpha", "beta", "gamma")}
+    down, up = MOVES[keys]
+    reached = []
+    for way in ((), (down,), (down, down), (down, down, up), (down, up)):
+        s = opened(world, "alpha", "beta", "gamma")
+        s.keys([*way, "\r"])
+        code, out = s.ended()
+        same(code, 0, "exit code")
+        reached.append(out)
+    same(set(reached[:3]), paths, "two steps down pass all three")
+    same(reached[3:], [reached[1], reached[0]], "a step up goes back")
+
+@check("screen", "rule")
+def a_letter_in_the_filter_is_no_command(world):
+    r = world.repo()
+    x, other = r.merged("xylo"), r.merged("other")
+    before = r.everything()
+    s = opened(world, "xylo", "other")
+    s.keys("/xy")
+    s.rest()
+    same(r.everything(), before, "typing x and y in the filter removes nothing")
+    s.keys("lo\r")
+    same(s.ended(), (0, f"{x}\n"), "the filter found it")
+
+@check("screen", "rule")
+def new_from_the_screen(world):
+    r = world.repo()
+    r.wt("alpha")
+    before, path = r.everything(), r.path / ".github/worktrees/fresh"
+    s = opened(world, "alpha")
+    s.keys("nfresh\r")
+    s.rest()
+    same(r.everything(), before, "nothing is made before y")
+    s.keys("y")
+    s.until(lambda: "refs/heads/fresh" in r.refs() and (path / "a.txt").exists(), "y makes the worktree and its branch")
+    s.rest()
+    same(r.refs()["refs/heads/fresh"], r.refs()["refs/heads/main"], "the branch starts at main")
+    same(r.git("status", "--porcelain", cwd=path), "", "the new worktree is clean")
+    leave(s, f"{path}\n")
+
+@check("screen", "rule")
+def new_with_a_taken_name(world):
+    r = world.repo()
+    r.wt("alpha", own=True)
+    before = r.everything()
+    s = opened(world, "alpha")
+    s.keys("nalpha\ry")
+    s.rest()
+    same(r.everything(), before, "a branch that exists stays as it is")
+    leave(s, f"{r.path}/.github/worktrees/alpha\n")
+
+@check("screen", "rule")
+def clean_from_the_screen(world):
+    """Something new lies in one of the finished ones by the time of the y, so that one must stay."""
+    r, w = lost.finished_mix(world)
+    before = r.everything()
+    s = opened(world, *w)
+    s.keys("c")
+    s.rest()
+    same(r.everything(), before, "c alone changes nothing")
+    put(w["plain"] / ".env", "test value\n")
+    before = {n: r.state(p) for n, p in w.items() if n != "squashed"}
+    s.keys("y")
+    s.until(lambda: not w["squashed"].exists() and "refs/heads/squashed" not in r.refs(), "y removes the finished one")
+    s.rest()
+    same({n: r.state(w[n]) for n in before}, before, "all others stay as they are")
+    leave(s)
+
+@check("screen", "live")
+def land_the_filtered_one(world):
+    """git log gives the parents. Only the row that the filter left may land."""
+    r = world.repo()
+    w = {n: r.wt(n, own=True) for n in ("alpha", "beta", "gamma")}
+    old, tip = r.git("rev-parse", "main"), r.git("rev-parse", "beta")
+    before = r.everything()
+    s = opened(world, *w)
+    s.keys("/beta\x1b")
+    s.keys("l")
+    s.rest()
+    same(r.everything(), before, "l alone changes nothing")
+    others = {n: r.state(w[n]) for n in ("alpha", "gamma")}
+    s.keys("y")
+    s.until(lambda: not w["beta"].exists() and "refs/heads/beta" not in r.refs(), "y lands and removes it")
+    s.rest()
+    same(r.git("log", "-1", "--format=%P", "main"), f"{old} {tip}", "the parents of main")
+    same({n: r.state(w[n]) for n in others}, others, "the others stay as they are")
+    leave(s)
+
+@check("screen", "live")
+def update_from_the_screen(world):
+    """Somebody else pushes for real, and the remote itself says where main must be."""
+    r = world.repo()
+    r.wt("alpha")
+    bare, other = r.origin()
+    r.commit(other, far__txt="far\n")
+    r.git("push", "-q", "origin", "main", cwd=other)
+    heads = lambda: {k: v for k, v in r.refs().items() if k.startswith("refs/heads/")}
+    before = heads()
+    s = opened(world, "alpha")
+    s.keys("u")
+    s.rest()
+    same(heads(), before, "u alone moves no branch")
+    s.keys("y")
+    s.until(lambda: heads()["refs/heads/main"] == r.git("rev-parse", "main", cwd=bare), "y brings main to where the remote is")
+    s.rest()
+    same(r.git("status", "--porcelain"), "", "the main checkout moved with it")
+    leave(s)
+
+@check("screen", "rule")
+def the_diff_names_what_changed(world):
+    r = world.repo()
+    w = r.wt("alpha")
+    r.commit(w, "a subject of its own", committed_here__txt="1\n")
+    put(w / "not_committed.txt", "2\n")
+    before = r.everything()
+    s = opened(world, "alpha")
+    s.keys("d")
+    s.shows("committed_here.txt", "not_committed.txt")
+    same(r.everything(), before, "a look changes nothing")
+    leave(s)
+
+@check("screen", "rule")
+def the_help_names_the_keys(world):
+    world.repo().wt("alpha")
+    s = opened(world, "alpha")
+    s.keys("?")
+    s.until(lambda: all(w in s.words().lower() for w in ("filter", "diff", "new", "remove", "clean", "land", "update", "trash")), "every action is named")
+    leave(s)
+
+@check("screen", "rule", "with git", "by hand")
+def a_worktree_vanishes_while_the_screen_is_open(world, how):
+    r = world.repo()
+    w = r.wt("alpha")
+    s = opened(world, "alpha")
+    if how == "with git":
+        r.git("worktree", "remove", w)
+        r.git("branch", "-D", "alpha")
+    else:
+        lost.folder_gone(r, w)
+    before = r.everything()
+    for key in "xydl":
+        s.keys(key)
+        s.rest()
+        true(s.p.poll() is None, f"{key} on a worktree that is gone does not end the program", s.words())
+        if key in "dl":
+            s.keys("\x1b" if key == "d" else "y")
+            if s.p.poll() is not None:
+                break
+    same(r.everything(), before, "nothing else goes with it")
+    leave(s)
+
+BLOCKERS = {"ignored": (lost.ignored, ".env"), "changed": (lost.edited, "a.txt"), "untracked": (lost.untracked, "u.txt")}
+
+@check("screen", "rule", *BLOCKERS)
+def work_that_comes_while_it_asks(world, kind):
+    """The question is on the screen when the work arrives. The answer must be the refusal, with the name."""
+    r = world.repo()
+    w = r.merged("alpha")
+    s = opened(world, "alpha")
+    s.keys("x")
+    fill, name = BLOCKERS[kind]
+    fill(r, w)
+    before = r.everything()
+    s.keys("y")
+    s.shows(kind, name)
+    s.rest()
+    same(r.everything(), before, "it stays as it is")
+    leave(s)
+
+@check("screen", "rule")
+def a_refusal_shows_all_its_blockers(world):
+    r = world.repo()
+    w = r.wt("alpha")
+    for fill, _ in BLOCKERS.values():
+        fill(r, w)
+    before = r.everything()
+    s = opened(world, "alpha")
+    s.keys("xy")
+    s.shows(*BLOCKERS, *(name for _, name in BLOCKERS.values()))
+    same(r.everything(), before, "it stays as it is")
+    leave(s)
+
+@check("screen", "rule")
+def a_resized_terminal(world):
+    r = world.repo()
+    names = ("alpha", "beta", "gamma")
+    paths = {n: r.wt(n) for n in names}
+    s = opened(world, *names)
+    for size in ((12, 50), (3, 10), (1, 1), (2, 200), (40, 3)):
+        s.resize(*size)
+        s.settle()
+        true(s.p.poll() is None, f"the program lives in {size}", s.text[-300:])
+    since = len(s.text)
+    s.resize(40, 160)
+    s.shows(*names, since=since)
+    s.keys("/gamma\r")
+    same(s.ended(), (0, f"{paths['gamma']}\n"), "exit code and stdout")
+
+@check("screen", "rule", (1, 1), (2, 12), (5, 20))
+def a_very_small_terminal(world, size):
+    r = world.repo()
+    paths = {n: r.wt(n) for n in ("alpha", "beta")}
+    s = Screen(world, size=size)
+    s.until(lambda: s.text, "something is drawn")
+    s.rest()
+    s.keys("?\x1b/beta\r")
+    same(s.ended(), (0, f"{paths['beta']}\n"), "exit code and stdout")
+
+@check("screen", "rule", "Ctrl-C", "Ctrl-C while it asks", "SIGTERM", "SIGTERM while it asks")
+def the_terminal_comes_back_after(world, what):
+    """What the exit code is, the ADRs do not say."""
+    r = world.repo()
+    r.wt("alpha")
+    before = r.everything()
+    s = opened(world, "alpha")
+    if "asks" in what:
+        s.keys("x")
+    if what.startswith("Ctrl-C"):
+        s.keys("\x03")
+    else:
+        child = subprocess.run(["/usr/bin/pgrep", "-P", str(s.p.pid)], capture_output=True, text=True).stdout.split()
+        assert len(child) == 1, f"fixture: one program below the shell, {child}"
+        os.kill(int(child[0]), signal.SIGTERM)
+    same(s.ended()[1], "", "stdout")
+    same(r.everything(), before, "nothing changed")
+
+@check("screen", "rule")
+def a_key_is_drawn_within_a_second_and_then_nothing_is(world):
+    """The final picture is the one after two silent seconds. One second after the key it must be there already."""
+    r = world.repo()
+    for n in ("alpha", "beta", "gamma"):
+        r.wt(n)
+    s = opened(world, "alpha", "beta", "gamma")
+    for key in "jk?":
+        before, end = cells(s.text), time.time() + 1
+        s.send(key)
+        while time.time() < end:
+            s.read(0.02)
+        early = cells(s.text)
+        true(early != before, f"{key} is seen within a second")
+        s.rest()
+        same(cells(s.text) == early, True, f"after {key} the picture is final within a second")
     leave(s)
 
 # Copied from ADR-002, which has them from phactory's source.

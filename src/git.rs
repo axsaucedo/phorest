@@ -1,9 +1,11 @@
 //! Calls to git, and where the repositories and their worktrees are. Nothing here writes to a repository.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs, thread};
 
@@ -18,6 +20,56 @@ pub struct Repo {
     /// Where git answers for this repository. Not always `path`: that checkout may be broken.
     pub dir: PathBuf,
     pub trees: Vec<Tree>,
+    refs: OnceLock<Refs>,
+}
+
+pub struct Refs {
+    /// The commit of each local branch.
+    pub branches: HashMap<String, String>,
+    pub main: Option<Main>,
+}
+
+pub struct Main {
+    pub name: String,
+    /// The commits to ask: the one of the local and the origin main that contains the other, or both if they diverged.
+    pub tips: Vec<String>,
+    pub on_origin: bool,
+}
+
+impl Repo {
+    /// Read on the first call only, since finding a worktree by name does not need it.
+    pub fn refs(&self) -> &Refs {
+        self.refs.get_or_init(|| refs(&self.dir))
+    }
+}
+
+fn refs(dir: &Path) -> Refs {
+    let format = "--format=%(refname) %(objectname) %(symref)";
+    let list = read(&mut git(dir, &["for-each-ref", format, "refs/heads", "refs/remotes/origin"])).unwrap_or_default();
+    let (mut branches, mut origin, mut named) = (HashMap::new(), HashMap::new(), None);
+    // git leaves out an origin/HEAD that points to nothing.
+    for l in text(&list).lines() {
+        let mut f = l.split(' ');
+        let (Some(name), Some(commit)) = (f.next(), f.next()) else { continue };
+        if let Some(b) = name.strip_prefix("refs/heads/") {
+            branches.insert(b.to_string(), commit.to_string());
+        } else if name == "refs/remotes/origin/HEAD" {
+            named = f.next().and_then(|s| s.strip_prefix("refs/remotes/origin/")).map(str::to_string);
+        } else if let Some(b) = name.strip_prefix("refs/remotes/origin/") {
+            origin.insert(b.to_string(), commit.to_string());
+        }
+    }
+    let known = |b: &&str| branches.contains_key(*b) || origin.contains_key(*b);
+    let main = named.or_else(|| ["main", "master"].iter().find(|b| known(b)).map(|b| b.to_string())).map(|name| {
+        let contains = |a: &String, b: &String| read(&mut git(dir, &["merge-base", "--is-ancestor", b, a])).is_some();
+        let tips = match (branches.get(&name), origin.get(&name)) {
+            (Some(l), Some(o)) if contains(l, o) => vec![l.clone()],
+            (Some(l), Some(o)) if contains(o, l) => vec![o.clone()],
+            (l, o) => l.into_iter().chain(o).cloned().collect(),
+        };
+        Main { tips, on_origin: origin.contains_key(&name), name }
+    });
+    Refs { branches, main }
 }
 
 pub struct Tree {
@@ -181,7 +233,8 @@ pub fn open(common: &Path) -> Result<Repo, String> {
         .find_map(|d| read(&mut git(&d, &["worktree", "list", "--porcelain", "-z"])).map(|l| (d, l)))
         .ok_or_else(|| format!("{}: git cannot read this repository", path_.display()))?;
 
-    let mut repo = Repo { path: path_.to_path_buf(), common: common.to_path_buf(), dir, trees: Vec::new() };
+    let mut repo =
+        Repo { path: path_.to_path_buf(), common: common.to_path_buf(), dir, trees: Vec::new(), refs: OnceLock::new() };
     let fields: Vec<&[u8]> = list.split(|b| *b == 0).collect();
     // An empty field ends an entry. The first entry is the main checkout.
     for (i, entry) in fields.split(|f| f.is_empty()).filter(|e| !e.is_empty()).enumerate() {

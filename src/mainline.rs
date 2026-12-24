@@ -16,6 +16,9 @@ use std::{env, fs, process, thread};
 
 const FETCH_LIMIT: Duration = Duration::from_secs(30);
 
+/// Pruning is off whatever the settings say: it deletes local tags too, and a tag can be all that holds a commit.
+const FETCH: [&str; 5] = ["fetch", "--quiet", "--no-write-fetch-head", "--no-prune", "--no-prune-tags"];
+
 /// ADR-002 says what each one means.
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "kebab-case")]
@@ -155,8 +158,7 @@ fn fetch(repo: &Repo) -> Option<Answer> {
             let why = "remote.origin.fetch does not keep the branches of origin apart from the local ones";
             return Some((Outcome::Blocked, Some(why.into())));
         }
-        let mut c =
-            effect(&repo.dir, &["fetch", "--quiet", "--no-recurse-submodules", "--no-write-fetch-head", "origin"]);
+        let mut c = effect(&repo.dir, &[&FETCH[..], &["--no-recurse-submodules", "origin"]].concat());
         let failed = run(&mut c, Some(FETCH_LIMIT)).err()?;
         // Whoever stops the program does not want it to go on with the last known state.
         let result = if STOPPED.load(Ordering::Relaxed) { Outcome::Blocked } else { Outcome::Unreachable };
@@ -233,13 +235,7 @@ pub fn move_main(repo: &Repo, commit: &str) -> Answer {
     let holders: Vec<&Tree> = repo.trees.iter().filter(|t| t.branch.as_ref() == Some(main)).collect();
     let done = match holders[..] {
         // Not update-ref: git then refuses when a rebase in some worktree holds main.
-        [] => run(
-            &mut effect(
-                &repo.dir,
-                &["fetch", "--quiet", "--no-write-fetch-head", ".", &format!("{commit}:refs/heads/{main}")],
-            ),
-            None,
-        ),
+        [] => run(&mut effect(&repo.dir, &[&FETCH[..], &[".", &format!("{commit}:refs/heads/{main}")]].concat()), None),
         [tree] => fast_forward(tree, commit),
         // Only one of the folders would move, and in the others the new work would look deleted.
         _ => Err(format!("{main} is checked out in two folders")),

@@ -7,10 +7,16 @@ A check drives the built program from outside and says where its answer comes fr
   rule       our own words, mostly ADR-001 and ADR-002
 """
 
+import fcntl
 import json
 import os
+import pty
+import re
 import shutil
+import struct
 import subprocess
+import termios
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +132,46 @@ def worktree(r, name, *args, at=None, start="HEAD"):
 
 def wtt(place, *args, cwd=None, env=None):
     return run([WTT, *args], cwd or place, {"WTT_ROOT": str(place), **(env or {})})
+
+
+def on_terminal(place, *args, columns=100, cwd=None, env=None):
+    """What wtt writes to a terminal of this width, as bytes. PH_PANE in env makes it a pane of a ph that is not there."""
+    main, side = pty.openpty()
+    fcntl.ioctl(side, termios.TIOCSWINSZ, struct.pack("HHHH", 50, columns, 0, 0))
+    env = {**ENV, "WTT_ROOT": str(place), "TERM": "xterm-256color", **(env or {})}
+    p = subprocess.Popen([WTT, *map(str, args)], cwd=cwd or place, env=env, stdin=subprocess.DEVNULL, stdout=side, stderr=side)
+    os.close(side)
+    out = b""
+    try:
+        while part := os.read(main, 65536):
+            out += part
+    except OSError:  # how a terminal on Linux says that the other side is gone
+        pass
+    os.close(main)
+    p.wait(timeout=60)
+    return out.replace(b"\r\n", b"\n")
+
+
+def cells(out):
+    """The lines of coloured text as lists of (letter, colour, ground), one for each column. A wide letter takes two."""
+    lines, colour, ground = [[]], None, None
+    for sgr, letter in re.findall(r"\x1b\[([0-9;]*)m|(.)", out.decode(), re.S):
+        if letter == "\n":
+            lines.append([])
+        elif letter:
+            wide = 0 if unicodedata.combining(letter) else 2 if unicodedata.east_asian_width(letter) in "WF" else 1
+            lines[-1] += [(letter, colour, ground), ("", colour, ground)][:wide]
+        else:
+            n = [int(x or 0) for x in sgr.split(";")]
+            while n:
+                if n[0] == 0:
+                    colour = ground = None
+                    n = n[1:]
+                else:
+                    assert n[0] in (38, 48) and n[1] == 2, f"not an exact colour: {sgr}"
+                    colour, ground = (tuple(n[2:5]), ground) if n[0] == 38 else (colour, tuple(n[2:5]))
+                    n = n[5:]
+    return [l for l in lines if l]
 
 
 def answer(place, *args, code=0, **kw):

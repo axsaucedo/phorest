@@ -291,6 +291,70 @@ def kill_restore():
         recover(p, r, w, want, commits, again, f"killed {when} {calls[at - 1]!r}, then {again}")
 
 
+@check("live", "restore puts back each part by itself: folder, branch, HEAD and reflog, whichever of them are back already")
+def restore_parts():
+    from itertools import product
+
+    p = place("restore_parts")
+    r = repo(p / "r")
+    w, commits = full(r, "w")
+    without_private_ref(w), commits.pop(2)
+    want, log, wrong = whole(r, w), r / ".git/logs/refs/heads/w", []
+    entries = log.read_bytes()
+    for i, state in enumerate(product((False, True), repeat=4)):
+        folder, branch, head, reflog = state
+        t = answer(p, "remove", "w", "--force")["removed"]
+        at, admin = in_trash(t), note(t).parent
+        # By hand, as whoever stopped half way or helped along would leave it.
+        if branch:
+            git(r, "-c", "core.logAllRefUpdates=false", "update-ref", "refs/heads/w", t["head"])
+        if head:
+            git(at, "symbolic-ref", "HEAD", "refs/heads/w")
+        if reflog:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(admin / "wtt-reflog", log)
+        if folder:
+            at.rename(w)
+        what = "back already: " + ", ".join(n for n, on in zip(("folder", "branch", "HEAD", "reflog"), state) if on)
+        same(answer(p, "restore", "w" if i % 3 else t["id"]), {"path": str(w), "branch": "w"}, what)
+        try:
+            back(want, r, w, what)
+            same(trash(p), [])
+        except AssertionError as e:
+            # One state that fails must not hide the others, so it is set right by hand.
+            wrong.append(f"{what}: {str(e)[:300]}")
+            has_branch(r, "w") or git(r, "-c", "core.logAllRefUpdates=false", "update-ref", "refs/heads/w", t["head"])
+            git(w, "symbolic-ref", "HEAD", "refs/heads/w"), log.parent.mkdir(parents=True, exist_ok=True), log.write_bytes(entries)
+    same(wrong, [])
+    exist(r, commits)
+
+
+@check("live", "a restore leaves alone what somebody did since: a HEAD that moved on, and a branch at another commit")
+def restore_after_work():
+    p = place("restore_after_work")
+    r = repo(p / "r")
+    for name in ("in-place", "in-trash"):
+        w, _ = full(r, name)
+        without_private_ref(w)
+        t = answer(p, "remove", name, "--force")["removed"]
+        at = in_trash(t)
+        if name == "in-place":
+            at.rename(w)
+            at = w
+            # The branch is made again elsewhere, at another commit: that is in the way, as it is for one in the trash.
+            git(r, "branch", name, "main")
+            before = snapshot(p)
+            assert name in answer(p, "restore", t["id"], code=1)["error"]
+            same({k for k, v in snapshot(p).items() if before.get(k) != v}, set())
+            git(r, "branch", "-qD", name)
+        git(at, "commit", "-q", "--allow-empty", "--only", "-m", "on no branch")
+        mine, held = git(at, "rev-parse", "HEAD"), files(at)
+        same(answer(p, "restore", t["id"]), {"path": str(w), "branch": None})
+        same((git(w, "rev-parse", "HEAD"), git(r, "rev-parse", f"refs/heads/{name}")), (mine, t["head"]), name)
+        same(files(w), held, name)
+        same(trash(p), [])
+
+
 @check("live", "a SIGKILL at a random moment loses nothing either")
 def kill_any_time():
     p = place("kill_any_time")

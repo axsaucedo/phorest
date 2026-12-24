@@ -761,6 +761,8 @@ def purge_in_use():
         same((out.returncode, json.loads(out.stdout)["purged"]), (0, []))
         assert all(ts[n]["id"] in out.stderr.decode() for n in pids), out.stderr
     answer(p, "restore", ts["sits"]["id"])
+    # The branches of the other three are gone by now.
+    want["sits"]["refs"] = "\n".join(l for l in want["sits"]["refs"].split("\n") if l.split("/")[-1].split()[0] not in ("reads", "free", "later"))
     back(want["sits"], r, ws["sits"], "still whole")
     same([t["id"] for t in answer(p, "trash", "--purge")["purged"]], [ts["reads"]["id"]], "tried again when nobody is there")
 

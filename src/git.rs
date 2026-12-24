@@ -98,7 +98,7 @@ fn refs(dir: &Path) -> Refs {
     let main = named.or_else(|| ["main", "master"].iter().find(|b| known(b)).map(|b| b.to_string())).map(|name| {
         let contains = |a: &String, b: &String| read(&mut git(dir, &["merge-base", "--is-ancestor", b, a])).is_some();
         let tips = match (branches.get(&name), origin.get(&name)) {
-            (Some(l), Some(o)) if contains(l, o) => vec![l.clone()],
+            (Some(l), Some(o)) if l == o || contains(l, o) => vec![l.clone()],
             (Some(l), Some(o)) if contains(o, l) => vec![o.clone()],
             (l, o) => l.into_iter().chain(o).cloned().collect(),
         };

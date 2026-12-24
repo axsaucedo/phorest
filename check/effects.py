@@ -310,3 +310,306 @@ def kill_any_time():
         x.kill(), x.wait()
         time.sleep(0.3)  # a git that it had started may still end its work
         recover(p, r, w, want, commits, rng.choice(["restore", "remove"]), f"seed {seed}, {args[0]} killed after {after:.2f} s")
+
+
+# Refusals
+
+
+@check("live", "every kind of blocker is refused with nothing changed, and --force passes only those that ADR-001 lets it")
+def blockers():
+    p = place("blockers")
+    r = repo(p / "r")
+    git(r, "submodule", "-q", "add", repo(p / "lib"), "sub"), git(r, "commit", "-qm", "sub")
+    names = "changed untracked ignored hidden commits submodule operation locked nested missing unknown busy other".split()
+    ws = {n: worktree(r, n) for n in names if n != "other"}
+    write(ws["changed"] / "a.txt", "edit\n"), write(ws["untracked"] / "u"), write(ws["ignored"] / ".env"), commit(ws["commits"], "c")
+    git(ws["hidden"], "update-index", "--skip-worktree", "a.txt"), write(ws["hidden"] / "a.txt", "edit\n")
+    git(ws["submodule"], "submodule", "-q", "update", "--init")
+    git(ws["operation"], "bisect", "start", "HEAD", "HEAD~")
+    git(r, "worktree", "lock", "--reason", "mine", ws["locked"])
+    worktree(r, "inner", at=ws["nested"] / "logs/inner")
+    shutil.rmtree(ws["missing"])
+    write(ws["unknown"] / "shut/x"), (ws["unknown"] / "shut").chmod(0)
+    git(r, "checkout", "-q", "-b", "side")
+    ws["main-branch"] = worktree(r, "main-branch", "-q", start="main")
+    ws["r"] = r
+    want = {n: {n} for n in ws} | {"nested": {"nested", "ignored"}, "main-branch": {"main"}, "r": {"main", "nested"}}
+    fixed = {"locked", "nested", "missing", "unknown", "busy", "main-branch", "r"}
+    with started() as start:
+        start(":", ws["busy"])
+        (ws["unknown"] / "shut").chmod(0o755)
+        before = snapshot(p)
+        (ws["unknown"] / "shut").chmod(0)
+        seen = listed(p, "--all")
+        for n, w in ws.items():
+            for force in [[], ["--force"]] if n in fixed else [[]]:
+                doc = answer(p, "remove", w, *force, code=1)
+                same((set(doc), doc["blockers"]), ({"error", "blockers"}, seen[str(w)]["blockers"]), n)
+                assert want[n] <= set(kinds(doc)), (n, doc)
+                text = wtt(p, "remove", w, *force).stderr.decode()
+                assert len(text) > 40 and ("--force" in text) == (n not in fixed and not force), (n, text)
+        (ws["unknown"] / "shut").chmod(0o755)
+        changed = {k for k, v in snapshot(p).items() if before.get(k) != v} - {str(ws["unknown"] / "shut")}
+        same(changed, set(), "nothing has changed")
+    for n in set(names) - fixed - {"other"}:
+        w = ws[n]
+        was = whole(r, w)
+        doc = answer(p, "remove", n, "--force")
+        same(doc["forced"], seen[str(w)]["blockers"], n)
+        assert not w.exists()
+        attack(r)
+        answer(p, "restore", doc["removed"]["id"])
+        back(was, r, w, n)
+    # What the text names is what goes.
+    assert "u" in wtt(p, "remove", "untracked", "--force").stdout.decode().split()
+
+
+@check("live", "a worktree on another disk than its git folder is refused, also with --force")
+def remove_other_disk():
+    p = place("remove_other_disk")
+    r = repo(p / "r")
+    image, disk = p / "image.dmg", p / "disk"
+    disk.mkdir()
+    for args in (["create", "-size", "10m", "-fs", "HFS+", "-volname", "wtt-check", image], ["attach", "-nobrowse", "-mountpoint", disk, image]):
+        same(lib.run(["hdiutil", args[0], "-quiet", *args[1:]], p).returncode, 0)
+    try:
+        w = worktree(r, "far", at=disk / "far")
+        want = whole(r, w)
+        same(kinds(answer(p, "remove", "far", "--force", code=1)), {"other-disk": [str(w)]})
+        same(whole(r, w), want)
+    finally:
+        same(lib.run(["hdiutil", "detach", "-quiet", "-force", disk], p).returncode, 0)
+
+
+@check("rule", "a restore overwrites nothing: whatever is at the path or has the name of the branch, it refuses and changes nothing")
+def restore_refused():
+    p = place("restore_refused")
+    r = repo(p / "r")
+    w, commits = full(r, "w")
+    want = whole(r, w)
+    id = answer(p, "remove", "w", "--force")["removed"]["id"]
+
+    def refused(what, *words):
+        before = snapshot(p)
+        doc = answer(p, "restore", id, code=1)
+        same(set(doc), {"error"}, what)
+        assert all(x in doc["error"] for x in words), (what, doc)
+        assert wtt(p, "restore", id).returncode == 1
+        same({k for k, v in snapshot(p).items() if before.get(k) != v}, set(), what)
+
+    w.mkdir(), refused("an empty folder", str(w)), w.rmdir()
+    write(w, "mine\n"), refused("a file", str(w)), w.unlink()
+    w.symlink_to("/nowhere/at/all"), refused("a dangling link", str(w)), w.unlink()
+    git(r, "branch", "w", "main"), refused("the branch at another commit", "branch", "w"), git(r, "branch", "-qD", "w")
+    git(r, "branch", "w/deeper"), refused("a branch that needs the name as a folder", "branch"), git(r, "branch", "-qD", "w/deeper")
+    worktree(r, "w"), refused("a new worktree with the same name", str(w)), git(r, "worktree", "remove", w), git(r, "branch", "-qD", "w")
+    same(set(answer(p, "restore", "nothing", code=1)), {"error"})
+    # The same commit is not another one. What the new branch has in its reflog stays behind the old entries.
+    tip = trash(p)[0]["head"]
+    git(r, "branch", "w", tip)
+    answer(p, "restore", id)
+    log = git(r, "reflog", "show", "--format=%H", "w", "--").split()
+    same((log[0], set(want["branch reflog"].split()) & set(log) >= {tip}), (tip, True))
+    exist(r, commits[:2])
+    same({k: v for k, v in whole(r, w).items() if k.startswith("file ")}, {k: v for k, v in want.items() if k.startswith("file ")})
+
+
+# The state that git ends in
+
+
+@check("live", "a clean merged worktree ends as after git worktree remove and git branch -D, but for the trash")
+def twins():
+    p = place("twins")
+    dates = {f"GIT_{x}_DATE": "1700000000 +0000" for x in ("AUTHOR", "COMMITTER")}
+
+    def made(name):
+        r = repo(p / name / "r")
+        for n in ("w", "stay"):
+            w = worktree(r, n)
+            write(w / n), git(w, "add", n), git(w, "commit", "-qm", n, env=dates)
+        git(r, "merge", "-q", "--no-ff", "--no-edit", "w", env=dates)
+        write(r / ".github/worktrees/w/node_modules/x")
+        write(r / "untracked"), write(r / "a.txt", "edit\n")
+        return r
+
+    def state(r):
+        out = {"refs": git(r, "for-each-ref"), "status": git(r, "status", "--porcelain", "--branch"), "settings": git(r, "config", "--list", "--local"),
+               "worktrees": git(r, "worktree", "list", "--porcelain").replace(str(r), "R"), "fsck": git(r, "fsck", "--no-dangling")}
+        shown = lambda f: f.is_file() and not {"objects", "logs", "index", "COMMIT_EDITMSG"} & set(f.parts) and "worktrees/stay" not in str(f)
+        return out | {str(f.relative_to(r)): f.read_bytes() for f in r.rglob("*") if shown(f)}
+
+    ours, plain = made("ours"), made("plain")
+    same(state(ours), state(plain), "the twins")
+    same(run_git_fails(plain, "worktree", "remove", ".github/worktrees/w"), False, "git asks nothing for a clean one")
+    git(plain, "branch", "-qD", "w")
+    same(answer(p / "ours", "remove", "w")["forced"], [])
+    with_trash = state(ours)
+    gone = {"worktrees": None}
+    same({k: v for k, v in with_trash.items() if "/worktree-trash/" not in k and "/worktrees/w/" not in k} | gone, state(plain) | gone)
+    answer(p / "ours", "trash", "--purge", "--days", "0")
+    same(state(ours), state(plain), "after the purge there is no difference at all")
+
+
+# Awkward worktrees
+
+
+@check("live", "a submodule comes back with its edits, its ignored files and its own commits")
+def submodule():
+    p = place("submodule")
+    r = repo(p / "r")
+    git(r, "submodule", "-q", "add", repo(p / "lib"), "sub"), git(r, "commit", "-qm", "sub")
+    w = worktree(r, "w")
+    git(w, "submodule", "-q", "update", "--init")
+    own = commit(w / "sub", "own")
+    write(w / "sub/a.txt", "edit\n"), write(w / "sub/.env")
+    want, inside = whole(r, w), git(w / "sub", "status", "--porcelain", "--ignored")
+    same(set(kinds(answer(p, "remove", "w", code=1))), {"changed", "submodule"})
+    id = answer(p, "remove", "w", "--force")["removed"]["id"]
+    attack(r)
+    answer(p, "restore", id)
+    back(want, r, w)
+    same(git(w / "sub", "status", "--porcelain", "--ignored"), inside)
+    same(git(w / "sub", "cat-file", "-t", own), "commit")
+
+
+@check("live", "a rebase and a bisect in progress come back, and git goes on with them")
+def operations():
+    p = place("operations")
+    r = repo(p / "r")
+    git(r, "config", "core.logAllRefUpdates", "false")  # so that no reflog holds the commits
+    a, b = worktree(r, "re/base"), worktree(r, "bisect")
+    edit(a, "line 5\n", "line 5 mine\n"), commit(a, "2"), edit(r, "line 5\n", "line 5 main\n")
+    tips = [git(a, "rev-parse", "HEAD")] + [commit(b, str(i)) for i in range(5)][-1:]
+    git(a, "rebase", "main", ok=False), git(b, "bisect", "start", "HEAD", "HEAD~4")
+    want = [whole(r, x) for x in (a, b)]
+    ids = []
+    for x, name in ((a, "re/base"), (b, "bisect")):
+        doc = answer(p, "remove", name, "--force")
+        assert "operation" in kinds({"blockers": doc["forced"]})
+        same((doc["removed"]["branch"], has_branch(r, name)), (name, False))
+        ids.append(doc["removed"]["id"])
+    attack(r)
+    exist(r, tips)
+    for x, w, id in zip((a, b), want, ids):
+        answer(p, "restore", id)
+        back(w, r, x, x.name)
+    write(a / "a.txt", "solved\n"), git(a, "add", "a.txt"), git(a, "rebase", "--continue")
+    same((git(a, "branch", "--show-current"), git(a, "log", "--format=%s", "main..")), ("re/base", "add 2\nedit"))
+    git(b, "bisect", "good"), git(b, "bisect", "reset")
+    same((git(b, "branch", "--show-current"), git(b, "rev-parse", "HEAD")), ("bisect", tips[1]))
+
+
+@check("live", "detached, without a commit, without a reflog and with relative paths: each comes back as it was")
+def other_shapes():
+    p = place("other_shapes")
+    r, s, u = repo(p / "r"), repo(p / "s"), repo(p / "u")
+    d, o = worktree(r, "d", "--detach"), worktree(r, "o")
+    lone = commit(d, "lone")
+    git(o, "checkout", "-q", "--orphan", "fresh")
+    git(s, "config", "worktree.useRelativePaths", "true"), git(u, "config", "core.logAllRefUpdates", "false")
+    rel, bare = worktree(s, "deep/er/rel"), worktree(u, "bare")
+    commit(rel, "x"), commit(bare, "x")
+    assert (rel / ".git").read_text().startswith("gitdir: .."), "the fixture"
+    for q, w in ((r, d), (r, o), (s, rel), (u, bare)):
+        # Pointers with relative paths have to be written, so their time is new.
+        plain = lambda x: {k: v if k != "file .git" or q != s else v[:2] for k, v in x.items()} | {"git logs/HEAD": x.get("git logs/HEAD", b"")}
+        want = plain(whole(q, w))
+        doc = answer(p, "remove", w, "--force")
+        same(doc["removed"]["branch"], {d: None, o: "fresh"}.get(w, w.name if w != rel else "deep/er/rel"))
+        attack(q)
+        same(git(q, "worktree", "list", "--porcelain").count("prunable"), 0)
+        answer(p, "restore", doc["removed"]["id"])
+        now = plain(whole(q, w))
+        assert now.pop("git logs/HEAD").startswith(want.pop("git logs/HEAD"))
+        same({k: (now.get(k), want.get(k)) for k in now.keys() | want.keys() if now.get(k) != want.get(k)}, {}, w.name)
+    exist(r, [lone])
+
+
+@check("live", "other worktrees keep what they are, also where git worktree repair would write into them")
+def others_untouched():
+    p = place("others_untouched")
+    r, s = repo(p / "r"), repo(p / "s")
+    w, gone = worktree(r, "w"), worktree(r, "gone")
+    shutil.rmtree(gone)
+    foreign = worktree(s, "foreign", at=gone)  # a worktree of another repository, where one of this was
+    want = files(foreign)
+    id = answer(p, "remove", "w")["removed"]["id"]
+    answer(p, "restore", id)
+    same(files(foreign), want)
+    same(git(foreign, "branch", "--show-current"), "foreign")
+    # The reference: git's own repair takes that folder away from the other repository.
+    git(r, "worktree", "repair")
+    assert files(foreign) != want
+
+
+@check("live", "a branch that another worktree has, or that moves during the removal, stays")
+def branch_stays():
+    p = place("branch_stays")
+    r = repo(p / "r")
+    w, v = worktree(r, "w"), worktree(r, "v")
+    second = worktree(r, "second", "-f", start="w")
+    same(git(second, "branch", "--show-current"), "w")
+    doc = answer(p, "remove", second)
+    assert has_branch(r, "w")
+    same(git(w, "status", "--porcelain", "--branch"), "## w")
+    answer(p, "restore", doc["removed"]["id"])
+    same(git(second, "branch", "--show-current"), "w")
+    # Somebody moves the branch right before git is told to delete it.
+    write(p / "bin/git", f"""#!/bin/sh
+case "$*" in *"update-ref -d refs/heads/v"*) /usr/bin/git -C '{r}' update-ref refs/heads/v $NEW;; esac
+exec /usr/bin/git "$@"
+"""), (p / "bin/git").chmod(0o755)
+    new = git(v, "commit-tree", "-m", "by somebody else", "-p", "HEAD", "HEAD^{tree}")
+    wtt(p, "remove", "v", env={"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NEW": new})
+    same(git(r, "rev-parse", "refs/heads/v"), new)
+
+
+# Forms of use
+
+
+@check("rule", "remove and restore take a name, a branch, REPO/NAME or a path, with the options anywhere")
+def forms():
+    p = place("forms")
+    r, s = repo(p / "shop"), repo(p / "store")
+    w = worktree(r, "login", "-b", "feat/sign-in")
+    other, dash = worktree(r, "other"), worktree(s, "-x", "-b", "dash", at=p / "-x")
+    write(w / "deep/file"), git(w, "add", "."), git(w, "commit", "-qm", "x"), git(r, "merge", "-q", "--no-ff", "--no-edit", "feat/sign-in")
+    write(p / "elsewhere/x")
+    (p / "elsewhere/link").symlink_to(w)
+    twice = worktree(r, "twice"), worktree(s, "twice")
+    forms = [
+        (["remove", "login"], p), (["remove", "feat/sign-in"], p), (["remove", "shop/login"], p), (["--force", "remove", "login"], p),
+        (["remove", "--force", "--", "login"], p), (["remove", w], p), (["remove", f"{w}/"], p), (["remove", "login/"], w.parent),
+        (["remove", "../login"], other), (["remove", p / "elsewhere/link"], p), (["remove", "link/"], p / "elsewhere"),
+        (["remove", "."], w), (["remove", ".."], w / "deep"), (["--", "remove", "login"], other / ".."),
+    ]
+    for args, cwd in forms:
+        t = answer(p, *args, cwd=cwd)["removed"]
+        same((t["path"], w.exists()), (str(w), False), str(args))
+        same(answer(p, *(["restore", t["id"]] if cwd == p else ["--", "restore", t["id"]]), cwd=p / "elsewhere")["path"], str(w))
+    for word, cwd in (("logi", p), ("LOGIN", p), ("deep", w), (w / "deep", p), (".", w / "deep"), ("nowhere", p), (p, p), ("", p)):
+        assert "error" in answer(p, "remove", word, cwd=cwd, code=1), word
+        assert w.exists()
+    same(set(answer(p, "remove", "twice", code=1)["matches"]), set(map(str, twice)))
+    t = answer(p, "remove", "--", "-x")["removed"]
+    same(t["path"], str(dash))
+    assert re.fullmatch(r"[\w.][\w.-]*", t["id"]), t["id"]
+    answer(p, "restore", "--", t["id"])
+    for args in (["remove"], ["remove", "a", "b"], ["remove", "a", "--yes"], ["restore"], ["restore", "a", "--force"], ["clean", "x"], ["clean", "--force"],
+                 ["trash", "x"], ["trash", "--days", "3"], ["trash", "--purge", "--days"], ["trash", "--purge", "--days", "-1"],
+                 ["trash", "--purge", "--days", "x"], ["trash", "--purge", "--days", "1.5"], ["trash", "--purge", "--days", "--json"]):
+        answer(p, *args, code=2)
+
+
+@check("live", "a lock reason that is not ours hides nothing, wherever the worktree lies")
+def only_our_reason():
+    p = place("only_our_reason")
+    r = repo(p / "r")
+    a, b, c = (worktree(r, n, at=r / ".git/worktree-trash" / n) for n in "abc")
+    git(r, "worktree", "lock", "--reason", "on a stick", a), git(r, "worktree", "lock", b)
+    same(set(listed(p)), {str(a), str(b), str(c)})
+    same(trash(p), [])
+    for n in "ab":
+        same(set(kinds(answer(p, "remove", n, "--force", code=1))), {"locked"})
+    answer(p, "trash", "--purge", "--days", "0")
+    assert a.exists() and b.exists() and c.exists()

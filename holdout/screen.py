@@ -173,13 +173,12 @@ def leaving_changes_nothing(world, key):
     same(s.ended(), (0, ""), "exit code and stdout")
     same(r.everything(), before, "looking changes nothing")
 
-def leave(s, *paths):
-    """A panel may still be open, so q is pressed until the program ends. Where a path may be printed, it is given."""
+def leave(s):
+    """q closes what is open, and then the program. How many panels an action leaves open is not promised."""
     for _ in range(3):
         if s.p.poll() is None:
             s.keys("q")
-    code, out = s.ended()
-    true(code == 0 and out in ("", *paths), "exit code 0 and no other path on stdout", (code, out))
+    same(s.ended(), (0, ""), "exit code and stdout")
 
 @check("screen", "rule")
 def a_removal_and_its_restore(world):
@@ -235,19 +234,19 @@ MOVES = {"j and k": ("j", "k"), "arrows": ("\x1b[B", "\x1b[A"), "C-j and C-k": (
 
 @check("screen", "rule", *MOVES)
 def moving_with(world, keys):
-    """The order of the list is not promised, only that down reaches others and up goes back."""
+    """The order of the list is not promised, only that down reaches all, up goes back and both stop at the ends."""
     r = world.repo()
     paths = {f"{r.wt(n)}\n" for n in ("alpha", "beta", "gamma")}
     down, up = MOVES[keys]
     reached = []
-    for way in ((), (down,), (down, down), (down, down, up), (down, up)):
+    for way in ((), (down,), (down, down), (up, down), (down, down, down, up)):
         s = opened(world, "alpha", "beta", "gamma")
         s.keys([*way, "\r"])
         code, out = s.ended()
         same(code, 0, "exit code")
         reached.append(out)
     same(set(reached[:3]), paths, "two steps down pass all three")
-    same(reached[3:], [reached[1], reached[0]], "a step up goes back")
+    same(reached[3:], [reached[1]] * 2, "up at the top and down at the bottom stay there, and a step back is the middle one")
 
 @check("screen", "rule")
 def a_letter_in_the_filter_is_no_command(world):
@@ -263,19 +262,22 @@ def a_letter_in_the_filter_is_no_command(world):
 
 @check("screen", "rule")
 def new_from_the_screen(world):
-    r = world.repo()
+    """The selected row is in the second repository, so the new one belongs there."""
+    first, r = world.repo("bank"), world.repo("shop")
     r.wt("alpha")
-    before, path = r.everything(), r.path / ".github/worktrees/fresh"
+    before, path = [first.everything(), r.everything()], r.path / ".github/worktrees/fresh"
     s = opened(world, "alpha")
     s.keys("nfresh\r")
     s.rest()
-    same(r.everything(), before, "nothing is made before y")
+    same([first.everything(), r.everything()], before, "nothing is made before y")
     s.keys("y")
     s.until(lambda: "refs/heads/fresh" in r.refs() and (path / "a.txt").exists(), "y makes the worktree and its branch")
     s.rest()
     same(r.refs()["refs/heads/fresh"], r.refs()["refs/heads/main"], "the branch starts at main")
     same(r.git("status", "--porcelain", cwd=path), "", "the new worktree is clean")
-    leave(s, f"{path}\n")
+    same(first.everything(), before[0], "the other repository")
+    s.keys("\r")
+    same(s.ended(), (0, f"{path}\n"), "the screen stayed with the new one selected, so Enter goes there")
 
 @check("screen", "rule")
 def new_with_a_taken_name(world):
@@ -286,21 +288,24 @@ def new_with_a_taken_name(world):
     s.keys("nalpha\ry")
     s.rest()
     same(r.everything(), before, "a branch that exists stays as it is")
-    leave(s, f"{r.path}/.github/worktrees/alpha\n")
+    leave(s)
 
 @check("screen", "rule")
 def clean_from_the_screen(world):
     """Something new lies in one of the finished ones by the time of the y, so that one must stay."""
     r, w = lost.finished_mix(world)
-    before = r.everything()
-    s = opened(world, *w)
+    bank = world.repo("bank")
+    far = bank.merged("far")
+    before = [r.everything(), bank.everything()]
+    s = opened(world, *w, "far")
     s.keys("c")
     s.rest()
-    same(r.everything(), before, "c alone changes nothing")
+    same([r.everything(), bank.everything()], before, "c alone changes nothing")
     put(w["plain"] / ".env", "test value\n")
     before = {n: r.state(p) for n, p in w.items() if n != "squashed"}
     s.keys("y")
     s.until(lambda: not w["squashed"].exists() and "refs/heads/squashed" not in r.refs(), "y removes the finished one")
+    s.until(lambda: not far.exists() and "refs/heads/far" not in bank.refs(), "and the one in the other repository")
     s.rest()
     same({n: r.state(w[n]) for n in before}, before, "all others stay as they are")
     leave(s)
@@ -328,21 +333,23 @@ def land_the_filtered_one(world):
 @check("screen", "live")
 def update_from_the_screen(world):
     """Somebody else pushes for real, and the remote itself says where main must be."""
-    r = world.repo()
-    r.wt("alpha")
-    bare, other = r.origin()
-    r.commit(other, far__txt="far\n")
-    r.git("push", "-q", "origin", "main", cwd=other)
-    heads = lambda: {k: v for k, v in r.refs().items() if k.startswith("refs/heads/")}
+    both, there = [world.repo("bank"), world.repo("shop")], []
+    both[0].wt("alpha")
+    for r in both:
+        bare, other = r.origin()
+        there.append(r.commit(other, far__txt="far\n"))
+        r.git("push", "-q", "origin", "main", cwd=other)
+        same(r.git("rev-parse", "main", cwd=bare), there[-1], "fixture: the remote has it")
+    heads = lambda: [{k: v for k, v in r.refs().items() if k.startswith("refs/heads/")} for r in both]
     before = heads()
     s = opened(world, "alpha")
     s.keys("u")
     s.rest()
     same(heads(), before, "u alone moves no branch")
     s.keys("y")
-    s.until(lambda: heads()["refs/heads/main"] == r.git("rev-parse", "main", cwd=bare), "y brings main to where the remote is")
+    s.until(lambda: [h["refs/heads/main"] for h in heads()] == there, "y brings main of each repository to where its remote is")
     s.rest()
-    same(r.git("status", "--porcelain"), "", "the main checkout moved with it")
+    same([r.git("status", "--porcelain") for r in both], ["", ""], "the main checkouts moved with it")
     leave(s)
 
 @check("screen", "rule")
@@ -356,7 +363,10 @@ def the_diff_names_what_changed(world):
     s.keys("d")
     s.shows("committed_here.txt", "not_committed.txt")
     same(r.everything(), before, "a look changes nothing")
-    leave(s)
+    s.keys("\x1b")
+    true(s.p.poll() is None, "Escape closes the diff, not the program")
+    s.keys("q")
+    same(s.ended(), (0, ""), "exit code and stdout")
 
 @check("screen", "rule")
 def the_help_names_the_keys(world):
@@ -364,7 +374,10 @@ def the_help_names_the_keys(world):
     s = opened(world, "alpha")
     s.keys("?")
     s.until(lambda: all(w in s.words().lower() for w in ("filter", "diff", "new", "remove", "clean", "land", "update", "trash")), "every action is named")
-    leave(s)
+    s.keys("q")
+    true(s.p.poll() is None, "q closes the help, not the program")
+    s.keys("q")
+    same(s.ended(), (0, ""), "exit code and stdout")
 
 @check("screen", "rule", "with git", "by hand")
 def a_worktree_vanishes_while_the_screen_is_open(world, how):
@@ -376,15 +389,12 @@ def a_worktree_vanishes_while_the_screen_is_open(world, how):
         r.git("branch", "-D", "alpha")
     else:
         lost.folder_gone(r, w)
-    before = r.everything()
-    for key in "xydl":
+    before, seen = r.everything(), cells(s.text)
+    for key in "\rxylyd":
         s.keys(key)
         s.rest()
-        true(s.p.poll() is None, f"{key} on a worktree that is gone does not end the program", s.words())
-        if key in "dl":
-            s.keys("\x1b" if key == "d" else "y")
-            if s.p.poll() is not None:
-                break
+        true(s.p.poll() is None, f"{key!r} on a worktree that is gone does not end the program", s.words())
+        true(key != "\r" or cells(s.text) != seen, "Enter says that it is gone")
     same(r.everything(), before, "nothing else goes with it")
     leave(s)
 
@@ -447,7 +457,6 @@ def a_very_small_terminal(world, size):
 
 @check("screen", "rule", "Ctrl-C", "Ctrl-C while it asks", "SIGTERM", "SIGTERM while it asks")
 def the_terminal_comes_back_after(world, what):
-    """What the exit code is, the ADRs do not say."""
     r = world.repo()
     r.wt("alpha")
     before = r.everything()
@@ -460,7 +469,7 @@ def the_terminal_comes_back_after(world, what):
         child = subprocess.run(["/usr/bin/pgrep", "-P", str(s.p.pid)], capture_output=True, text=True).stdout.split()
         assert len(child) == 1, f"fixture: one program below the shell, {child}"
         os.kill(int(child[0]), signal.SIGTERM)
-    same(s.ended()[1], "", "stdout")
+    same(s.ended(), (130 if what.startswith("Ctrl-C") else 143, ""), "exit code and stdout")
     same(r.everything(), before, "nothing changed")
 
 @check("screen", "rule")

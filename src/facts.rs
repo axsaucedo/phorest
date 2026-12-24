@@ -131,7 +131,8 @@ fn blockers(
         add("main", vec![if is_main { tree.branch.clone().unwrap_or_default() } else { here.clone() }]);
     }
     let reason = |r: &String| if r.is_empty() { "no reason given".to_string() } else { r.clone() };
-    add("locked", tree.locked.iter().map(reason).collect());
+    // Our own lock is that of a removal or restore that was cut off, and running it again is the way out.
+    add("locked", tree.locked.iter().filter(|_| tree.note.is_none()).map(reason).collect());
     let inside = registered.iter().filter(|p| p.starts_with(&tree.path) && **p != tree.path);
     add("nested", inside.map(|p| p.to_string_lossy().into_owned()).collect());
 

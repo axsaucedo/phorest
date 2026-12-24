@@ -1,5 +1,6 @@
 //! Calls to git, and where the repositories and their worktrees are. Nothing here writes to a repository.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -20,6 +21,8 @@ pub struct Repo {
     /// Where git answers for this repository. Not always `path`: that checkout may be broken.
     pub dir: PathBuf,
     pub trees: Vec<Tree>,
+    /// Those that wtt has removed and that can be restored. They are in `trees` no more.
+    pub trash: Vec<Tree>,
     refs: OnceLock<Refs>,
 }
 
@@ -39,6 +42,17 @@ pub struct Main {
 impl Repo {
     pub fn name(&self) -> String {
         text(self.path.file_name().unwrap_or(self.path.as_os_str()).as_bytes())
+    }
+
+    /// The folder that holds the trash.
+    pub fn bin(&self) -> PathBuf {
+        self.common.join("worktree-trash")
+    }
+
+    /// The name of the worktree at this path: what is below `.github/worktrees` if it lies there, else its folder.
+    pub fn name_of(&self, path: &Path) -> String {
+        let own = path.strip_prefix(self.path.join(".github/worktrees")).ok().map(Path::as_os_str);
+        text(own.or(path.file_name()).unwrap_or(path.as_os_str()).as_bytes())
     }
 
     /// Read on the first call only, since finding a worktree by name does not need it.
@@ -88,6 +102,44 @@ pub struct Tree {
     pub admin: Option<PathBuf>,
     /// The reason, which may be empty.
     pub locked: Option<String>,
+    /// Set when the lock is ours: the worktree is in the trash, or a removal or restore of it was cut off.
+    pub note: Option<Note>,
+}
+
+/// What wtt writes as the lock reason of a worktree that it removes. It holds all that a restore needs, so there is no
+/// file of our own.
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct Note {
+    /// The name of its folder in the trash.
+    pub id: String,
+    pub path: String,
+    pub branch: Option<String>,
+    /// HEAD was on the branch. It is not during a rebase.
+    pub attached: bool,
+    pub head: Option<String>,
+    /// The commit of the branch.
+    pub tip: Option<String>,
+    pub time: Option<i64>,
+    /// The removal came to its end.
+    pub done: bool,
+    /// A purge has begun, so the folder is not whole any more.
+    pub purge: bool,
+    /// The files `.git` and `gitdir`, if they are not as wtt writes them, for example with relative paths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointers: Option<(String, String)>,
+}
+
+impl Note {
+    pub const PREFIX: &str = "trash ";
+
+    pub fn parse(reason: &str) -> Option<Note> {
+        serde_json::from_str(reason.strip_prefix(Note::PREFIX)?).ok()
+    }
+
+    pub fn reason(&self) -> String {
+        format!("{}{}", Note::PREFIX, serde_json::to_string(self).unwrap_or_default())
+    }
 }
 
 /// git started in `dir`. The caller's GIT_DIR, GIT_INDEX_FILE and the like would point it elsewhere, so of git's
@@ -288,11 +340,13 @@ pub fn open(common: &Path) -> Result<Repo, String> {
         .ok_or_else(|| format!("{}: git cannot read this repository", path_.display()))?;
 
     let mut repo =
-        Repo { path: path_.to_path_buf(), common: common.to_path_buf(), dir, trees: Vec::new(), refs: OnceLock::new() };
+        Repo { path: path_.into(), common: common.into(), dir, trees: vec![], trash: vec![], refs: OnceLock::new() };
     let fields: Vec<&[u8]> = list.split(|b| *b == 0).collect();
     // An empty field ends an entry. The first entry is the main checkout.
     for (i, entry) in fields.split(|f| f.is_empty()).filter(|e| !e.is_empty()).enumerate() {
-        repo.trees.extend(tree(&repo, i == 0, entry));
+        let Some(tree) = tree(&repo, i == 0, entry) else { continue };
+        let trashed = tree.note.is_some() && tree.path.parent() == Some(&repo.bin());
+        if trashed { repo.trash.push(tree) } else { repo.trees.push(tree) }
     }
     repo.trees.sort_by(|a, b| (!a.main_checkout, &a.name).cmp(&(!b.main_checkout, &b.name)));
     Ok(repo)
@@ -308,30 +362,48 @@ fn tree(repo: &Repo, main_checkout: bool, entry: &[&[u8]]) -> Option<Tree> {
     if get("bare").is_some() {
         return None;
     }
-    let listed = PathBuf::from(OsStr::from_bytes(get("worktree")?));
-    if listed.starts_with(repo.common.join("worktree-trash")) && get("locked").is_some() {
-        return None;
-    }
+    let mut listed = PathBuf::from(OsStr::from_bytes(get("worktree")?));
+    let locked = get("locked").map(text);
+    let note = locked.as_ref().and_then(|l| Note::parse(l));
     let admin = if main_checkout {
         repo.path.join(".git").exists().then(|| repo.common.clone())
+    } else if let Some((path, admin)) = note.as_ref().and_then(|n| moved(repo, n)) {
+        listed = path;
+        Some(admin)
     } else {
-        admin(&listed, &repo.common)
+        // What stands in the trash under this name, but is not the folder that was put there, is not ours.
+        Some(&listed).filter(|l| note.is_none() || l.parent() != Some(&repo.bin())).and_then(|l| admin(l, &repo.common))
     };
     // git may write an accent in another way than the file system does, and lsof speaks as the file system.
     let real = if admin.is_some() { fs::canonicalize(&listed).ok() } else { None };
     let path = real.unwrap_or(listed);
-    let own = path.strip_prefix(repo.path.join(".github/worktrees")).ok().filter(|_| !main_checkout);
-    let name = own.map(Path::as_os_str).or(path.file_name()).unwrap_or(path.as_os_str());
     let branch = get("branch").map(|b| text(b.strip_prefix(b"refs/heads/").unwrap_or(b)));
     let paused = if branch.is_none() { admin.as_ref().and_then(|a| operation_branch(a)) } else { None };
     Some(Tree {
-        name: text(name.as_bytes()),
+        name: if main_checkout { repo.name() } else { repo.name_of(&path) },
         branch_from_operation: paused.is_some(),
         branch: branch.or(paused),
         head: get("HEAD").map(text).filter(|h| h.bytes().any(|b| b != b'0')),
         main_checkout,
         admin,
-        locked: get("locked").map(text),
+        locked,
+        note,
         path,
+    })
+}
+
+/// Where the folder of a worktree with our note is, and its git folder. Between the move and the note to git about it,
+/// git still names the old place. A link never counts as the folder.
+fn moved(repo: &Repo, note: &Note) -> Option<(PathBuf, PathBuf)> {
+    let one_name = Path::new(&note.id).file_name() == Some(OsStr::new(&note.id));
+    let in_bin = one_name.then(|| repo.bin().join(&note.id));
+    in_bin.into_iter().chain([PathBuf::from(&note.path)]).find_map(|path| {
+        let dot = path.join(".git");
+        let real = |p: &Path, dir: bool| p.symlink_metadata().is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() });
+        let to = Some(&dot).filter(|_| real(&path, true) && real(&dot, false)).and_then(|d| fs::read(d).ok())?;
+        // Only the last name counts: a relative path does not lead anywhere from the trash.
+        let admin = repo.common.join("worktrees").join(self::path(to.strip_prefix(b"gitdir: ")?).file_name()?);
+        let reason = fs::read_to_string(admin.join("locked")).ok()?;
+        (Note::parse(reason.trim_end())?.id == note.id).then_some((path, admin))
     })
 }

@@ -37,6 +37,10 @@ pub struct Main {
 }
 
 impl Repo {
+    pub fn name(&self) -> String {
+        text(self.path.file_name().unwrap_or(self.path.as_os_str()).as_bytes())
+    }
+
     /// Read on the first call only, since finding a worktree by name does not need it.
     pub fn refs(&self) -> &Refs {
         self.refs.get_or_init(|| refs(&self.dir))

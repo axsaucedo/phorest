@@ -4,19 +4,20 @@ mod facts;
 mod git;
 
 use facts::Facts;
-use git::Repo;
+use git::{Repo, Tree};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{env, process, thread};
+use std::{env, fs, process, thread};
 
 const USAGE: &str = "\
 usage: wtt COMMAND [--json]
 
   list [--all] [--size] [--repo PATH]   every linked worktree; --all adds the main checkouts, --size asks du
+  go PART                               the path of the worktree whose name or branch is or holds PART
 
 WTT_ROOT names the folders to look in, separated by colons. Without it that is ~/Programming.";
 
@@ -56,6 +57,9 @@ fn main() {
             println!("{more}");
         } else {
             eprintln!("wtt: {text}");
+            for path in more["matches"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                eprintln!("  {}", plain(path));
+            }
             if code == 2 {
                 eprintln!("{USAGE}");
             }
@@ -69,6 +73,7 @@ fn run(raw: Vec<OsString>) -> Result<(), Failure> {
     let command = args.words.first().and_then(|c| c.to_str()).unwrap_or_default();
     match command {
         "list" => list(&args),
+        "go" => go(&args),
         "" => Err(usage("a command is missing")),
         c => Err(usage(format!("unknown command {c}"))),
     }
@@ -78,6 +83,7 @@ fn run(raw: Vec<OsString>) -> Result<(), Failure> {
 fn takes(command: &str) -> (&'static [&'static str], usize) {
     match command {
         "list" => (&["--all", "--size", "--repo"], 0),
+        "go" => (&[], 1),
         _ => (&[], 0),
     }
 }
@@ -278,4 +284,56 @@ fn short(path: &str) -> String {
 fn style(code: &str, text: &str) -> String {
     let on = std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
     if on && !text.is_empty() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_string() }
+}
+
+/// The worktrees that go by exactly this name, branch, REPO/NAME or path.
+fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
+    let (path, name) = (fs::canonicalize(word).ok(), word.to_string_lossy());
+    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+    let is = |r: &Repo, t: &Tree| {
+        t.name == name
+            || t.branch.as_deref() == Some(&name)
+            || format!("{}/{}", r.name(), t.name) == name
+            || t.path == word
+            || path.as_ref() == Some(&t.path)
+    };
+    trees.filter(|(r, t)| is(r, t)).collect()
+}
+
+/// The one that was found, or a failure that lists what matched.
+fn only<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+    let word = plain(&word.to_string_lossy());
+    let paths: Vec<_> = found.iter().map(|(_, t)| t.path.to_string_lossy()).collect();
+    let text = match found {
+        [(_, t)] if t.admin.is_none() => format!("the folder of {word} is gone or holds something else"),
+        [one] => return Ok(*one),
+        [] => format!("no worktree matches {word}"),
+        _ => format!("{word} matches {} worktrees", found.len()),
+    };
+    Err(Failure(1, text, json!({ "matches": paths })))
+}
+
+fn go(args: &Args) -> Result<(), Failure> {
+    let (repos, word) = (repos(None, true)?, &args.words[1]);
+    let mut found = exact(&repos, word);
+    // A part finds linked worktrees first: the name of a main checkout is also in REPO/NAME of all of its worktrees.
+    let part = word.to_string_lossy().to_lowercase();
+    for main_checkout in [false, true] {
+        if found.is_empty() {
+            let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+            let holds = |r: &Repo, t: &Tree| {
+                let named = format!("{}/{}", r.name(), t.name).to_lowercase().contains(&part);
+                named || t.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
+            };
+            let live = trees.filter(|(_, t)| t.main_checkout == main_checkout && t.admin.is_some());
+            found = live.filter(|(r, t)| holds(r, t)).collect();
+        }
+    }
+    let path = &only(&found, word)?.1.path;
+    if args.json {
+        println!("{}", json!({ "path": path.to_string_lossy() }));
+    } else {
+        println!("{}", path.display());
+    }
+    Ok(())
 }

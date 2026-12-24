@@ -925,3 +925,39 @@ def nothing_lost():
     print(f"     nothing_lost: SEED={first} SEQUENCES={n}", flush=True)
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(sequence, range(first, first + n)))
+
+
+# What a person sees
+
+
+@check("published", "what remove, clean, trash and restore draw has the colours of the look, and none in a pipe")
+def look_effects():
+    from look import AMBER, DEEP, FRAME, GREEN, NEON, RED
+
+    p = place("look_effects")
+    r = repo(p / "r")
+    done, busy = worktree(r, "done"), worktree(r, "dirty")
+    commit(done, "x"), git(r, "merge", "-q", "--no-ff", "--no-edit", "done"), calm(done)
+    write(busy / "red\x1b[31m\nname"), write(busy / ".env")
+    text = lambda lines, colour: " ".join("".join(c[0] for c in l if c[1] == colour).strip() for l in lines)
+    ph = {"PH_PANE": "x"}
+
+    def drawn(*args):
+        out = on_terminal(p, *args, env=ph, columns=110)
+        lines = cells(out)
+        assert {c[1] for l in lines for c in l if c[0] and c[0] in FRAME} <= {NEON}, args
+        assert {c[2] for l in lines for c in l} <= {None, DEEP}, args
+        assert all(len(l) <= 110 for l in lines), args
+        return lines
+
+    refused = drawn("remove", "dirty")
+    assert "wtt:" in text(refused, RED) and "untracked" in text(refused, AMBER), refused
+    assert "done" in text(drawn("clean"), NEON) and "merged" in text(drawn("clean"), GREEN)
+    out = drawn("remove", "dirty", "--force")
+    id = trash(p)[0]["id"]
+    assert id in text(out, NEON), "the id is what one acts on"
+    assert id in text(drawn("trash"), NEON)
+    assert str(busy) in "".join(c[0] for l in drawn("restore", id) for c in l)
+    for args in (["remove", "dirty"], ["clean"], ["remove", "dirty", "--force"], ["trash"], ["trash", "--purge", "--days", "0"], ["clean", "--yes"], ["restore", "x"]):
+        piped = wtt(p, *args, env=ph)
+        assert piped.stdout + piped.stderr and b"\x1b" not in piped.stdout + piped.stderr, args

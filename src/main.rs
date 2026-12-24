@@ -18,6 +18,7 @@ usage: wtt COMMAND [--json]
 
   list [--all] [--size] [--repo PATH]   every linked worktree; --all adds the main checkouts, --size asks du
   go PART                               the path of the worktree whose name or branch is or holds PART
+  diff WORKTREE [--patch]               commits and files changed since its branch left main
   shell                                 a zsh function that lets wtt go change the folder: eval \"$(wtt shell)\"
 
 WTT_ROOT names the folders to look in, separated by colons. Without it that is ~/Programming.";
@@ -38,6 +39,7 @@ struct Args {
     json: bool,
     all: bool,
     size: bool,
+    patch: bool,
     repo: Option<PathBuf>,
     words: Vec<OsString>,
 }
@@ -76,6 +78,7 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
     Some(match name {
         "list" => (list, &["--all", "--size", "--repo"], 0),
         "go" => (go, &[], 1),
+        "diff" => (diff, &["--patch"], 1),
         "shell" => (shell, &[], 0),
         _ => return None,
     })
@@ -93,6 +96,7 @@ fn parse(raw: Vec<OsString>) -> Result<(Command, Args), Failure> {
                 match o {
                     "--all" => args.all = true,
                     "--size" => args.size = true,
+                    "--patch" => args.patch = true,
                     "--repo" => {
                         args.repo = Some(
                             raw.next()
@@ -271,9 +275,12 @@ fn short(path: &str) -> String {
     plain(&home.unwrap_or_else(|| path.to_string()))
 }
 
+fn styled() -> bool {
+    std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none()
+}
+
 fn style(code: &str, text: &str) -> String {
-    let on = std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
-    if on && !text.is_empty() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_string() }
+    if styled() && !text.is_empty() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_string() }
 }
 
 /// The worktrees that go by exactly this name, branch, REPO/NAME or path.
@@ -350,6 +357,35 @@ fn shell(args: &Args) -> Result<(), Failure> {
         println!("{}", json!({ "shell": text }))
     } else {
         print!("{text}")
+    }
+    Ok(())
+}
+
+fn diff(args: &Args) -> Result<(), Failure> {
+    let (repos, word) = (repos(None, true)?, &args.words[1]);
+    let (repo, tree) = only(&exact(&repos, word), word)?;
+    let color = !args.json && styled();
+    let changes = facts::changes(repo, tree, args.patch.then_some(color))
+        .map_err(|e| failed(format!("{}: {e}", plain(&word.to_string_lossy()))))?;
+    if args.json {
+        println!("{}", serde_json::to_string(&changes).unwrap_or_default());
+        return Ok(());
+    }
+    println!("{} since {}", count(changes.commits.len(), "commit"), &changes.base[..10]);
+    for c in &changes.commits {
+        println!("  {}  {}", style("33", &c.commit[..10]), plain(&c.subject));
+    }
+    println!("{} changed", count(changes.files.len(), "file"));
+    let number = |sign, n: Option<u64>| n.map_or(String::new(), |n| format!("{sign}{n}"));
+    let rows: Vec<_> = changes.files.iter().map(|f| (number('+', f.added), number('-', f.deleted), f)).collect();
+    let widest = |f: fn(&(String, String, &facts::File)) -> usize| rows.iter().map(f).max().unwrap_or(0);
+    let (a, d) = (widest(|r| r.0.len()), widest(|r| r.1.len()));
+    for (added, deleted, f) in &rows {
+        let numbers = [style("32", &format!("{added:>a$}")), style("31", &format!("{deleted:>d$}"))].join(" ");
+        println!("  {} {numbers}  {}", f.status, plain(&f.path));
+    }
+    if let Some(patch) = &changes.patch {
+        print!("\n{patch}");
     }
     Ok(())
 }

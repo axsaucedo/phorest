@@ -144,14 +144,21 @@ fn path(b: &[u8]) -> PathBuf {
 }
 
 /// A folder for what git must write to answer a question. It goes away with the value.
-struct Temp(PathBuf);
+pub struct Temp(pub PathBuf);
 
 impl Temp {
-    fn new() -> Option<Temp> {
+    pub fn new() -> Option<Temp> {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let t = Temp(env::temp_dir().join(format!("wtt-{}-{n}", std::process::id())));
         fs::create_dir(&t.0).ok().map(|_| t)
+    }
+
+    /// New objects go here, so the repository is only read.
+    pub fn keep_objects(&self, repo: &Repo, c: &mut Command) {
+        // git reads this variable as a list, and quotes keep a colon in the path from ending an entry.
+        let known = repo.common.join("objects").to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        c.env("GIT_OBJECT_DIRECTORY", &self.0).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", format!("\"{known}\""));
     }
 }
 
@@ -161,17 +168,14 @@ impl Drop for Temp {
     }
 }
 
-/// The tree that merging `branch` into `main` gives, or None on a conflict or an error. The new objects go to a
-/// temporary folder, so the repository is only read.
+/// The tree that merging `branch` into `main` gives, or None on a conflict or an error.
 pub fn merged_tree(repo: &Repo, base: Option<&str>, main: &str, branch: &str) -> Option<String> {
     let temp = Temp::new()?;
-    // Git reads this variable as a list, and quotes keep a colon in the path from ending an entry.
-    let objects = repo.common.join("objects").to_str()?.replace('\\', "\\\\").replace('"', "\\\"");
     let mut args = vec!["merge-tree".to_string(), "--write-tree".into(), "--no-messages".into()];
     args.extend(base.map(|b| format!("--merge-base={b}")));
     args.extend([main.to_string(), branch.to_string()]);
     let mut c = git(&repo.dir, &args);
-    c.env("GIT_OBJECT_DIRECTORY", &temp.0).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", format!("\"{objects}\""));
+    temp.keep_objects(repo, &mut c);
     // A merge driver from the settings can answer "keep main" and hide missing work. One that fails is a conflict.
     // The names go in through variables, because in `-c name=value` a name cannot hold an equals sign.
     let list = &["config", "-z", "--name-only", "--get-regexp", r"^merge\..*\.driver$"];

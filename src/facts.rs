@@ -1,6 +1,6 @@
 //! What wtt knows about a worktree.
 
-use crate::git::{CACHES, Repo, Tree, git, line, merged_tree, read, text};
+use crate::git::{CACHES, Repo, Temp, Tree, git, line, merged_tree, read, text};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -427,4 +427,121 @@ fn lsof_name(path: &Path) -> String {
         }
     }
     out
+}
+
+/// What a worktree has changed since its branch left main.
+#[derive(Serialize)]
+pub struct Changes {
+    pub base: String,
+    pub commits: Vec<Commit>,
+    pub files: Vec<File>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Commit {
+    pub commit: String,
+    pub subject: String,
+}
+
+#[derive(Serialize)]
+pub struct File {
+    pub path: String,
+    pub status: char,
+    /// Lines. None for a binary file, and for a repository inside the worktree.
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
+}
+
+/// `patch` asks for the text of the changes too, and says whether to colour it.
+pub fn changes(repo: &Repo, tree: &Tree, patch: Option<bool>) -> Result<Changes, &'static str> {
+    let main = repo.refs().main.as_ref().ok_or("it is not known which branch is main")?;
+    let head = tree.head.as_ref().ok_or("there is no commit yet")?;
+    // With two mains this is the later of the two places where the branch left them.
+    let args: Vec<&String> = [head].into_iter().chain(&main.tips).collect();
+    let base = line(git(&repo.dir, &["merge-base"]).args(args)).ok_or("the branch shares no history with main")?;
+    let range = format!("{base}..{head}");
+    let log = read(&mut git(&repo.dir, &["log", "-z", "--format=%H %s", &range])).ok_or("git log failed")?;
+    let split = |c: &[u8]| text(c).split_once(' ').map(|(c, s)| Commit { commit: c.into(), subject: s.into() });
+    let commits = log.split(|b| *b == 0).filter_map(split).collect();
+
+    let status = status(&tree.path).ok_or("git status failed")?;
+    let failed = "git diff failed";
+    // git diff writes to the index it reads, also with --no-optional-locks, so it gets a copy.
+    let temp = Temp::new().ok_or("no temporary folder can be made")?;
+    let index = tree.admin.as_ref().ok_or(failed)?.join("index");
+    if index.exists() {
+        fs::copy(index, temp.0.join("known")).map_err(|_| "the index cannot be copied")?;
+    }
+    let with_index = |name: &str, c: &mut Command| {
+        c.env("GIT_INDEX_FILE", temp.0.join(name)).env("GIT_LITERAL_PATHSPECS", "1");
+        temp.keep_objects(repo, c);
+        read(c)
+    };
+    let known = |form: &[&str]| with_index("known", diff(&tree.path, form).arg(&base).arg("--"));
+    let mut files = files(&known(&["--raw", "--numstat", "-z"]).ok_or(failed)?);
+
+    // git diff leaves out untracked files. In an index of their own they are new files.
+    let (repositories, loose): (Vec<_>, Vec<_>) = status.untracked.into_iter().partition(|u| u.ends_with('/'));
+    if !loose.is_empty() {
+        let list = temp.0.join("list");
+        fs::write(&list, loose.join("\0")).map_err(|_| "a temporary file cannot be written")?;
+        let mut add =
+            git(&tree.path, &["-c", "core.splitIndex=false", "add", "--intent-to-add", "--pathspec-file-nul"]);
+        with_index("new", add.arg("--pathspec-from-file").arg(&list)).ok_or(failed)?;
+    }
+    let new = |form: &[&str]| {
+        if loose.is_empty() { Some(Vec::new()) } else { with_index("new", &mut diff(&tree.path, form)) }
+    };
+    let untracked = self::files(&new(&["--raw", "--numstat", "-z"]).ok_or(failed)?);
+    files.extend(untracked.into_iter().map(|f| File { status: '?', ..f }));
+    files.extend(repositories.into_iter().map(|path| File { path, status: '?', added: None, deleted: None }));
+
+    let patch = match patch {
+        None => None,
+        Some(color) => {
+            let form = ["--patch", if color { "--color=always" } else { "--color=never" }];
+            Some(text(&[known(&form).ok_or(failed)?, new(&form).ok_or(failed)?].concat()))
+        }
+    };
+    Ok(Changes { base, commits, files, patch })
+}
+
+/// git diff without what the settings may add: programs that convert or show files, and other prefixes.
+fn diff(path: &Path, form: &[&str]) -> Command {
+    let fixed = "-c core.splitIndex=false diff -M --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ \
+                 --ignore-submodules=none --submodule=short";
+    git(path, &fixed.split_whitespace().chain(form.iter().copied()).collect::<Vec<_>>())
+}
+
+/// Reads `--raw --numstat -z`: first a letter for each file, then its numbers.
+fn files(out: &[u8]) -> Vec<File> {
+    let mut files: Vec<File> = Vec::new();
+    let mut fields = out.split(|b| *b == 0).map(text);
+    while let Some(field) = fields.next().filter(|f| !f.is_empty()) {
+        if field.starts_with(':') {
+            let status = field.rsplit(' ').next().and_then(|s| s.chars().next()).unwrap_or('?');
+            let first = fields.next().unwrap_or_default();
+            let path = if matches!(status, 'R' | 'C') { fields.next().unwrap_or_default() } else { first };
+            // A file in conflict comes twice, as U and as what it is against the base.
+            match files.iter_mut().find(|f| f.path == path) {
+                Some(f) if status == 'U' => f.status = 'U',
+                Some(_) => {}
+                None => files.push(File { path, status, added: None, deleted: None }),
+            }
+            continue;
+        }
+        let mut parts = field.splitn(3, '\t');
+        let mut number = || parts.next().and_then(|n| n.parse().ok());
+        let (added, deleted) = (number(), number());
+        let mut path = parts.next().unwrap_or_default().to_string();
+        if path.is_empty() {
+            path = fields.nth(1).unwrap_or_default(); // a rename: the old name, then the new one
+        }
+        if let Some(f) = files.iter_mut().find(|f| f.path == path) {
+            (f.added, f.deleted) = (added.max(f.added), deleted.max(f.deleted));
+        }
+    }
+    files
 }

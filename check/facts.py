@@ -582,3 +582,221 @@ def partial_clone():
     before = snapshot(c), missing()
     same(listed(p, "--repo", c)[str(w)]["state"], "open")
     same((snapshot(c), missing()), before)
+
+
+# Blockers
+
+
+@check("live", "files that would be lost are named: changed, untracked, ignored, hidden, and set up submodules")
+def file_blockers():
+    p = place("file_blockers")
+    r = repo(p / "r")
+    git(r, "submodule", "-q", "add", repo(p / "lib"), "sub"), git(r, "commit", "-qm", "sub")
+    want, ws = {}, {}
+
+    def case(name, **blockers):
+        ws[name] = w = worktree(r, name)
+        want[name] = {k: sorted(v) for k, v in blockers.items()}
+        return w
+
+    case("clean")
+    write(case("caches") / "target/x")
+    write(case("edited", changed=["a.txt"]) / "a.txt", "edit\n")
+    w = case("staged-then-put-back", changed=["a.txt"])
+    write(w / "a.txt", "only in the index\n"), git(w, "add", "a.txt"), write(w / "a.txt", lib.LINES)
+    (case("deleted", changed=["b.txt"]) / "b.txt").unlink()
+    git(case("renamed", changed=["new name"]), "mv", "b.txt", "new name")
+    git(r, "config", "core.fileMode", "false")
+    (case("mode", changed=["b.txt"]) / "b.txt").chmod(0o755)
+    w = case("untracked", untracked=["new\nline", "d/x"])
+    write(w / "new\nline"), write(w / "d/x")
+    w = case("ignored", ignored=[".env", "logs/"])
+    write(w / ".env"), write(w / "logs/1"), write(w / "logs/deep/2")
+    w = case("skip-worktree", hidden=["a.txt"])
+    git(w, "update-index", "--skip-worktree", "a.txt"), write(w / "a.txt", "hidden edit\n")
+    w = case("assume-unchanged", hidden=["a.txt", "b.txt"])
+    git(w, "update-index", "--assume-unchanged", "a.txt", "b.txt"), write(w / "a.txt", "hidden edit\n")
+    w = case("sparse")  # flagged too, but not on disk
+    git(w, "sparse-checkout", "set", "--no-cone", "a.txt")
+    assert not (w / "b.txt").exists()
+    git(case("submodule-set-up", submodule=["sub"]), "submodule", "-q", "update", "--init")
+    w = case("submodule-moved", submodule=["sub"], changed=["sub"])
+    git(w, "submodule", "-q", "update", "--init"), commit(w / "sub", "own")
+    git(r, "config", "submodule.sub.ignore", "all")
+    w = case("nested-repository", untracked=["nest/"])
+    git(w, "init", "-q", "nest")
+    got = listed(p)
+    for name, w in ws.items():
+        same({k: sorted(v) for k, v in kinds(got[str(w)]).items()}, want[name], name)
+    # The reference: plain git deletes these without a word.
+    for name in ("ignored", "skip-worktree", "assume-unchanged"):
+        git(r, "worktree", "remove", ws[name])
+
+
+@check("live", "commits that nothing else holds are named")
+def commit_blockers():
+    p = place("commit_blockers")
+    r = repo(p / "r")
+    names = "own other tagged pushed merged squashed reset detached private rebasing merged-private".split()
+    ws = {n: worktree(r, n) for n in names}
+    for n, w in ws.items():
+        commit(w, f"1-{n}"), commit(w, f"2-{n}")
+    origin_of(p, r)
+    git(r, "branch", "keeps", "other")
+    git(ws["tagged"], "tag", "-a", "-m", "x", "v1")
+    git(r, "push", "-q", "origin", "pushed")
+    for n in ("merged", "merged-private"):
+        git(r, "merge", "-q", "--no-ff", "--no-edit", n)
+    git(r, "merge", "-q", "--squash", "squashed"), git(r, "commit", "-qm", "squash")
+    git(ws["reset"], "reset", "-q", "--hard", "HEAD~2")
+    git(ws["detached"], "checkout", "-q", "--detach"), commit(ws["detached"], "3")
+    extra = {}
+    for n in ("private", "merged-private"):
+        tree = git(ws[n], "rev-parse", "HEAD^{tree}")
+        extra[n] = git(ws[n], "commit-tree", "-m", "mine", "-p", "HEAD", tree)
+        git(ws[n], "update-ref", "refs/worktree/mine", extra[n])
+    git(ws["rebasing"], "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False)
+
+    log = lambda *refs: set(git(r, "log", "--format=%H", *refs).split())
+    base = log("main")
+    want = {n: set() for n in names}
+    want["own"] = log("refs/heads/own") - base
+    want["pushed"] = log("refs/heads/pushed") - base  # only another branch on origin has them
+    want["private"] = (log("refs/heads/private") - base) | {extra["private"]}
+    want["merged-private"] = {extra["merged-private"]}
+    want["detached"] = {git(ws["detached"], "rev-parse", "HEAD")}  # the other two are on the branch detached
+    want["rebasing"] = (log("refs/heads/rebasing") | log(git(ws["rebasing"], "rev-parse", "HEAD"))) - base
+    same([len(want[n]) for n in names], [2, 0, 0, 2, 0, 0, 0, 1, 3, 3, 1], "the reference")
+    got = listed(p, "--repo", r)
+    for n, w in ws.items():
+        same(set(kinds(got[str(w)]).get("commits", [])), want[n], n)
+
+    # Merged on origin only: origin's main has the commits.
+    q = place("commit_blockers2")
+    s = repo(q / "s")
+    w = worktree(s, "w")
+    commit(w, "1"), origin_of(q, s)
+    git(s, "push", "-q", "origin", "w:main"), git(s, "fetch", "-q")
+    same(kinds(listed(q)[str(w)]), {})
+
+
+@check("rule", "a rebase, merge, cherry-pick, revert or bisect under way is named")
+def operation_blockers():
+    p = place("operation_blockers")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n) for n in ("rebase", "merge", "cherry-pick", "revert", "bisect", "none")}
+    for n, w in ws.items():
+        edit(w, "line 5\n", f"line 5 {n}\n"), edit(w, "line 5 ", "line five ")
+    edit(r, "line 5\n", "line 5 main\n")
+    for n, args in {"rebase": ["main"], "merge": ["main"], "cherry-pick": ["main"], "revert": ["HEAD~"]}.items():
+        git(ws[n], n, *args, ok=False)
+    git(ws["bisect"], "bisect", "start", "HEAD", "HEAD~2")
+    got = listed(p)
+    for n, w in ws.items():
+        b = kinds(got[str(w)])
+        same(b.get("operation"), None if n == "none" else [n], n)
+        same(b.get("changed"), ["a.txt"] if n not in ("none", "bisect") else None, n + ", the conflict")
+
+
+@check("live", "locked, nested and main are named, whatever else is there")
+def fixed_blockers():
+    p = place("fixed_blockers")
+    r = repo(p / "r")
+    lock, bare_lock = worktree(r, "lock"), worktree(r, "bare-lock")
+    git(r, "worktree", "lock", "--reason", 'two\nlines "quoted"', lock), git(r, "worktree", "lock", bare_lock)
+    outer = worktree(r, "outer")
+    inner = worktree(r, "inner", at=outer / "logs/inner")  # git names only logs/
+    worktree(r, "outer2")  # begins with the same letters
+    other = repo(p / "s")
+    foreign = worktree(other, "foreign", at=outer / "target/foreign")  # of another repository, in a known cache
+    got = listed(p, "--all")
+    by = {w["name"]: kinds(w) for w in got.values()}
+    same(by["lock"], {"locked": ['two\nlines "quoted"']})
+    same(set(by["bare-lock"]), {"locked"})
+    same(sorted(by["outer"]["nested"]), sorted([str(inner), str(foreign)]))
+    same(by["outer"]["ignored"], ["logs/"])
+    same(by["outer2"], {})
+    assert "main" in by["r"] and "commits" not in by["r"], by["r"]
+    same(set(by["r"]["nested"]), {k for k in got if k.startswith(str(r) + "/")})
+    git(r, "checkout", "-q", "-b", "side")
+    m = worktree(r, "m", "-q", start="main")
+    same(set(kinds(listed(p)[str(m)])), {"main"})
+    # The reference: git refuses the first, and deletes the worktree inside the second without a word.
+    assert run_git_fails(r, "worktree", "remove", lock)
+
+
+def run_git_fails(d, *args):
+    return lib.run(["git", *args], d).returncode != 0
+
+
+@check("live", "a folder that is gone or holds something else is missing, and its numbers are not known")
+def missing():
+    p = place("missing")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n) for n in ("gone", "gone-locked", "plain", "clone", "copy", "fine", "file")}
+    out = worktree(r, "moved", at=p / "moved")
+    commit(ws["gone"], "only-here")
+    git(r, "worktree", "lock", ws["gone-locked"])
+    for n in ("gone", "gone-locked", "plain", "clone", "copy", "file"):
+        shutil.rmtree(ws[n])
+    write(ws["plain"] / "x"), write(ws["file"])
+    git(r, "clone", "-q", r, ws["clone"])
+    shutil.copytree(ws["fine"], ws["copy"])
+    out.rename(p / "elsewhere")
+    ws["moved"] = out
+    # The reference for the plain one: git answers there for the main checkout.
+    same(git(ws["plain"], "rev-parse", "--show-toplevel"), str(r))
+    got = listed(p)
+    same(set(got), set(map(str, ws.values())))
+    for n, w in ws.items():
+        g, b = got[str(w)], kinds(got[str(w)])
+        same("missing" in b, n != "fine", n)
+        if n != "fine":
+            same([g[k] for k in ("changed", "untracked", "ignored")], [None] * 3, n)
+            same(b["missing"], [str(w)], n)
+            assert "unknown" not in b, (n, b)
+    assert "locked" in kinds(got[str(ws["gone-locked"])])
+    same(kinds(got[str(ws["gone"])])["commits"], [git(r, "rev-parse", "refs/heads/gone")])
+    same(got[str(ws["gone"])]["branch"], "gone")
+    assert run_git_fails(r, "worktree", "remove", ws["clone"])
+
+
+@check("rule", "a question without an answer is unknown, and never passes for an empty answer")
+def unknown():
+    p = place("unknown")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n) for n in ("index", "fine", "shut")}
+    index = Path(git(ws["index"], "rev-parse", "--absolute-git-dir")) / "index"
+    index.write_text("nonsense")
+    write(ws["shut"] / "d/x"), write(ws["shut"] / ".env")
+    (ws["shut"] / "d").chmod(0)
+    got = listed(p)
+    (ws["shut"] / "d").chmod(0o755)
+    same([got[str(ws["index"])][k] for k in ("changed", "untracked", "ignored")], [None] * 3)
+    assert kinds(got[str(ws["index"])])["unknown"]
+    same([got[str(ws["shut"])][k] for k in ("changed", "untracked", "ignored")], [None] * 3)
+    b = kinds(got[str(ws["shut"])])
+    assert b["unknown"] and b["ignored"] == [".env"], b
+    same(kinds(got[str(ws["fine"])]), {})
+
+
+@check("live", "a worktree on another disk than its git folder is named")
+def other_disk():
+    p = place("other_disk")
+    r = repo(p / "r")
+    image, disk = p / "image.dmg", p / "disk"
+    made = lib.run(["hdiutil", "create", "-quiet", "-size", "10m", "-fs", "HFS+", "-volname", "wtt-check", image], p)
+    assert made.returncode == 0, made.stderr
+    disk.mkdir()
+    on = lib.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", disk, image], p)
+    assert on.returncode == 0, on.stderr
+    try:
+        w = worktree(r, "far", at=disk / "far")
+        near = worktree(r, "near")
+        assert os.stat(w).st_dev != os.stat(near).st_dev
+        got = listed(p)
+        same(kinds(got[str(w)]), {"other-disk": [str(w)]})
+        same(kinds(got[str(near)]), {})
+    finally:
+        off = lib.run(["hdiutil", "detach", "-quiet", "-force", disk], p)
+        assert off.returncode == 0, off.stderr

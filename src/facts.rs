@@ -174,7 +174,7 @@ fn blockers(
 }
 
 /// What git has begun in this worktree and not ended.
-fn operations(admin: &Path) -> Vec<String> {
+pub fn operations(admin: &Path) -> Vec<String> {
     let todo = fs::read_to_string(admin.join("sequencer/todo")).unwrap_or_default();
     let has = |f: &str| admin.join(f).exists();
     let all = [

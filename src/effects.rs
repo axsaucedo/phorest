@@ -5,6 +5,7 @@
 
 use crate::facts::{self, Blocker, Facts};
 use crate::git::{self, Note, Repo, Tree, git};
+use crate::mainline;
 use serde::Serialize;
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Permissions, TryLockError};
@@ -12,7 +13,6 @@ use std::io::{Error, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY: i64 = 86400;
@@ -20,6 +20,12 @@ const DAY: i64 = 86400;
 const KEPT: &str = "refs/worktree/wtt";
 const REFLOG: &str = "wtt-reflog";
 const TEMP: &str = "wtt-temp";
+
+/// Runs a git that changes something. It is made by `git::git`, whose ceiling keeps it out of the repository around the
+/// trash if a `.git` file is broken. None of these writes a file of the worktree or asks origin.
+fn run(c: &mut std::process::Command) -> Result<(), String> {
+    mainline::run(c, None)
+}
 
 /// One in the trash as the JSON shows it. ADR-002 calls it T.
 #[derive(Serialize)]
@@ -433,13 +439,6 @@ fn rename(from: &Path, to: &Path) -> Result<(), Error> {
 
 fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir())
-}
-
-/// Runs a git that changes something. What it says last is the reason when it fails.
-fn run(c: &mut Command) -> Result<(), String> {
-    let o = c.output().map_err(|e| format!("git cannot be started: {e}"))?;
-    let said = git::text(&o.stderr);
-    if o.status.success() { Ok(()) } else { Err(said.lines().last().unwrap_or("git failed").to_string()) }
 }
 
 fn now() -> i64 {

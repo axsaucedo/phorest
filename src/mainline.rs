@@ -496,7 +496,15 @@ pub fn land(args: &Args) -> Result<(), Failure> {
     let mut lines = vec![Line::Title("landed".into()), Line::Row(row), Line::Title("moved to the trash".into())];
     lines.extend(removed(std::slice::from_ref(&done.trashed)));
     lines.extend(purged_lines(&purged));
-    look::panel(To::Out, lines, span(DIM, "nothing is pushed"));
+    let main = now.refs().main.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
+    let range = format!("refs/remotes/origin/{main}..refs/heads/{main}");
+    let ahead = line(&mut git(&now.dir, &["rev-list", "--count", &range])).and_then(|n| n.parse().ok());
+    let mut foot = span(DIM, "nothing is pushed");
+    if let Some(ahead @ 1..) = ahead {
+        let ahead = (Ink::Glow, count(ahead, "commit"));
+        foot.splice(0..0, [(DIM, format!("{} is ", plain(main))), ahead, (DIM, " ahead of origin, ".into())]);
+    }
+    look::panel(To::Out, lines, foot);
     Ok(())
 }
 

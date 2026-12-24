@@ -5,7 +5,7 @@ mod facts;
 mod git;
 mod look;
 
-use effects::{Mode, No};
+use effects::{Mode, No, Trashed};
 use facts::{Blocker, Facts, State};
 use git::{Repo, Tree};
 use look::{AMBER, DIM, Ink, Line, Span, To, plain, span};
@@ -17,13 +17,14 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
-const USAGE: [(&str, &str); 7] = [
+const USAGE: [(&str, &str); 8] = [
     ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
     ("", "--all: the main checkouts as well"),
     ("go PART", "the path of the one that matches"),
     ("diff WORKTREE [--patch]", "what it changed since it left main"),
     ("remove WORKTREE [--force]", "moves it to the trash and deletes its branch"),
     ("restore ID", "puts it back as it was"),
+    ("trash", "what can be restored, and how much disk it takes"),
     ("shell", "eval \"$(wtt shell)\" lets wtt go cd"),
 ];
 
@@ -104,6 +105,7 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
         "diff" => (diff, &["--patch"], 1),
         "remove" => (remove, &["--force"], 1),
         "restore" => (restore, &[], 1),
+        "trash" => (trash, &[], 0),
         "shell" => (shell, &[], 0),
         _ => return None,
     })
@@ -521,7 +523,38 @@ fn remove(args: &Args) -> Result<(), Failure> {
     Ok(())
 }
 
-fn removed(t: &effects::Trashed) -> Vec<Span> {
+fn trash(args: &Args) -> Result<(), Failure> {
+    let repos = repos(None, false)?;
+    let trash: Vec<Trashed> = git::parallel(&repos, |r| effects::list(r, true)).into_iter().flatten().collect();
+    if args.json {
+        println!("{}", json!({ "trash": trash, "purged": [] }));
+        return Ok(());
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let row = |t: &Trashed| {
+        vec![
+            span(Ink::Glow, plain(&t.id)),
+            span(Ink::Text, plain(t.branch.as_deref().unwrap_or("-"))),
+            span(DIM, t.time.map_or("?".into(), |then| age(now - then))),
+            span(Ink::Text, t.size.map_or("?".into(), human)),
+            span(DIM, short(&t.path)),
+        ]
+    };
+    let mut lines = vec![Line::Title("the trash".into())];
+    let rows = look::table(trash.iter().map(row).collect(), &[2, 3], &[1, 4], To::Out.room());
+    lines.extend(rows.into_iter().map(Line::Row));
+    let mut foot = number_of(trash.len(), "worktree");
+    let total = trash.iter().filter_map(|t| t.size).sum();
+    foot.extend([
+        (DIM, ", ".into()),
+        (Ink::Glow, human(total)),
+        (DIM, " on disk, wtt restore ID brings one back".into()),
+    ]);
+    look::panel(To::Out, lines, foot);
+    Ok(())
+}
+
+fn removed(t: &Trashed) -> Vec<Span> {
     let branch = t.branch.as_ref().map_or(String::new(), |b| format!("  {}", plain(b)));
     vec![(Ink::Glow, t.id.clone()), (Ink::Text, branch), (DIM, format!("  {}", short(&t.path)))]
 }

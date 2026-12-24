@@ -268,6 +268,15 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
     Ok(at.clone())
 }
 
+/// What the trash of one repository holds, with sizes if asked.
+pub fn list(repo: &Repo, sizes: bool) -> Vec<Trashed> {
+    let one = |t: &Tree| {
+        let note = t.note.clone().unwrap_or_default();
+        Trashed { size: if sizes { facts::size(&t.path) } else { None }, ..trashed(repo, &t.path, &note) }
+    };
+    repo.trash.iter().map(one).collect()
+}
+
 /// Lets only one wtt at a time change a repository. The lock ends with the process, however that ends.
 fn alone(common: &Path) -> Result<File, String> {
     let folder = File::open(common).map_err(|e| format!("{}: {e}", common.display()))?;

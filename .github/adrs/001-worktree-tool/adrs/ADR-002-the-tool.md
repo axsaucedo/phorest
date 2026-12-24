@@ -42,7 +42,7 @@ A WORKTREE is a folder name, a branch, `REPO/NAME` or a path, exact. In names an
 |---|---|---|
 | `wtt list [--all] [--size] [--repo PATH]` | every linked worktree; `--all` adds the main checkouts | `{"worktrees": [W]}` |
 | `wtt new NAME [--repo PATH]` | brings main up to date, makes the branch NAME from it, in `.github/worktrees/NAME` of the main checkout; adds that folder to `.git/info/exclude` if nothing ignores it; refuses, and leaves nothing behind, if a branch NAME exists here or on `origin` or if anything is at the path | `{"path", "branch", "update"}`; `update` is a `result` of `wtt update` |
-| `wtt go PART` | prints the path of the one that matches: exact name, branch or `REPO/NAME` first, else a part of `REPO/NAME` or branch, any case; a main checkout only when no linked worktree matches. It takes no path, so the answer does not depend on the current folder | `{"path"}`, or `{"error", "matches": [PATH]}` |
+| `wtt go PART` | prints the path of the one that matches: the exact name, branch or `REPO/NAME` of any worktree first, main checkouts too; else a part of `REPO/NAME` or branch in any case, where a main checkout counts only when no linked worktree matches. It takes no path, so the answer does not depend on the current folder | `{"path"}`, or `{"error", "matches": [PATH]}` |
 | `wtt diff WORKTREE [--patch]` | commits and files changed since the branch left main, uncommitted and untracked included; `base` is the merge base, `status` is git's letter, `?` for untracked files, each one named, and `R` with the new path for a rename, and `added` and `deleted` are null for a binary file; `--patch` adds a field `patch` | `{"base", "commits": [{"commit", "subject"}], "files": [{"path", "status", "added", "deleted"}]}` |
 | `wtt remove WORKTREE [--force]` | moves it to the trash and deletes the branch | `{"removed": T, "forced": [B], "purged": [T]}`, or `{"error", "blockers": [B]}` |
 | `wtt clean [--yes]` | lists the finished ones without blockers; with `--yes` removes them, each checked again | `{"finished": [W], "kept": [W], "removed": [T], "purged": [T]}`; `kept` are finished ones with blockers, `recent` among them |
@@ -66,7 +66,14 @@ A fetch has a time limit of 30 seconds and may not ask for a password. When a re
 
 ## The screen
 
-A list in the look described below, drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive, sizes last. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters as you type. Enter always leaves and goes to the selected worktree. Escape ends the typing and keeps the filter, a second one clears it, and with no filter it leaves. `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen.
+A list in the look described below, drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive, sizes last. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters as you type. Enter always leaves and goes to the selected worktree. Escape ends the typing and keeps the filter, a second one clears it, and with no filter it leaves. `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen, and a refusal shows each kind and its names.
+
+- `j` and `k` stop at the ends.
+- `n` asks for a name. Enter ends the name, then it says what it will do and `y` does it, in the repository of the selected row, or of the current folder if there is no row. The screen stays, with the new worktree selected.
+- `c` and `u` are for every repository, as the commands are.
+- In a panel or a question, Escape closes it, and `q` too where no text is typed. Any key but `y` answers no.
+- After an action the list is read again. If a worktree has gone meanwhile, Enter on it says so and stays.
+- `q` ends with exit 0 and prints nothing, Ctrl-C with 130, SIGTERM with 143. The terminal is given back each time.
 
 It draws on the terminal and prints only the chosen path to stdout.
 

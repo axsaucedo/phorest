@@ -545,7 +545,8 @@ fn remove(args: &Args) -> Result<(), Failure> {
         println!("{}", json!({ "removed": done.trashed, "forced": done.forced, "purged": purged }));
         return Ok(());
     }
-    let mut lines = vec![Line::Title("moved to the trash".into()), Line::Row(removed(&done.trashed))];
+    let mut lines = vec![Line::Title("moved to the trash".into())];
+    lines.extend(removed(std::slice::from_ref(&done.trashed)));
     if !done.forced.is_empty() {
         lines.push(Line::Title("with what is only there".into()));
         lines.extend(reason_rows(&done.forced, false, To::Out));
@@ -615,7 +616,7 @@ fn purge(repo: &Repo, days: u64, sizes: bool, purged: &mut Vec<Trashed>, errors:
 
 fn purged_lines(purged: &[Trashed]) -> Vec<Line> {
     let title = (!purged.is_empty()).then(|| Line::Title("deleted for good".into()));
-    title.into_iter().chain(purged.iter().map(|t| Line::Row(removed(t)))).collect()
+    title.into_iter().chain(removed(purged)).collect()
 }
 
 #[derive(Serialize)]
@@ -669,7 +670,7 @@ fn clean(args: &Args) -> Result<(), Failure> {
     let mut foot = number_of(done.finished.len(), "worktree");
     if args.yes {
         lines.push(Line::Title("moved to the trash".into()));
-        lines.extend(done.removed.iter().map(|t| Line::Row(removed(t))));
+        lines.extend(removed(&done.removed));
         lines.extend(purged_lines(&done.purged));
         foot = number_of(done.removed.len(), "worktree");
         foot.push((DIM, " removed, wtt restore ID brings one back".into()));
@@ -686,9 +687,12 @@ fn clean(args: &Args) -> Result<(), Failure> {
     if errors.is_empty() { Ok(()) } else { Err(failure) }
 }
 
-fn removed(t: &Trashed) -> Vec<Span> {
-    let branch = t.branch.as_ref().map_or(String::new(), |b| format!("  {}", plain(b)));
-    vec![(Ink::Glow, t.id.clone()), (Ink::Text, branch), (DIM, format!("  {}", short(&t.path)))]
+fn removed(all: &[Trashed]) -> Vec<Line> {
+    let row = |t: &Trashed| {
+        let branch = plain(t.branch.as_deref().unwrap_or("-"));
+        vec![span(Ink::Glow, plain(&t.id)), span(Ink::Text, branch), span(DIM, short(&t.path))]
+    };
+    look::table(all.iter().map(row).collect(), &[], &[1, 2], To::Out.room()).into_iter().map(Line::Row).collect()
 }
 
 /// Each blocker with its names and with what to do about it.
@@ -767,8 +771,9 @@ fn restore(args: &Args) -> Result<(), Failure> {
         println!("{}", json!({ "path": path, "branch": branch }));
         return Ok(());
     }
-    let row =
-        vec![(Ink::Glow, short(&path)), (Ink::Text, branch.map_or(String::new(), |b| format!("  {}", plain(&b))))];
+    let name = span(Ink::Glow, plain(&repo.name_of(Path::new(&*path))));
+    let row = vec![name, span(Ink::Text, plain(branch.as_deref().unwrap_or("-"))), span(DIM, short(&path))];
+    let row = look::table(vec![row], &[], &[1, 2], To::Out.room()).remove(0);
     look::panel(To::Out, vec![Line::Title("back in its place".into()), Line::Row(row)], span(DIM, "as it was"));
     Ok(())
 }

@@ -3,16 +3,20 @@
 mod facts;
 mod git;
 
+use facts::Facts;
 use git::Repo;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::{env, process};
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, process, thread};
 
 const USAGE: &str = "\
 usage: wtt COMMAND [--json]
 
-  list [--all] [--repo PATH]    every linked worktree; --all adds the main checkouts
+  list [--all] [--size] [--repo PATH]   every linked worktree; --all adds the main checkouts, --size asks du
 
 WTT_ROOT names the folders to look in, separated by colons. Without it that is ~/Programming.";
 
@@ -31,6 +35,7 @@ fn usage(text: impl Into<String>) -> Failure {
 struct Args {
     json: bool,
     all: bool,
+    size: bool,
     repo: Option<PathBuf>,
     words: Vec<OsString>,
 }
@@ -72,7 +77,7 @@ fn run(raw: Vec<OsString>) -> Result<(), Failure> {
 /// Which options a command takes, and how many words after its name.
 fn takes(command: &str) -> (&'static [&'static str], usize) {
     match command {
-        "list" => (&["--all", "--repo"], 0),
+        "list" => (&["--all", "--size", "--repo"], 0),
         _ => (&[], 0),
     }
 }
@@ -88,6 +93,7 @@ fn parse(raw: Vec<OsString>) -> Result<Args, Failure> {
             Some(o) if o.starts_with("--") => {
                 match o {
                     "--all" => args.all = true,
+                    "--size" => args.size = true,
                     "--repo" => {
                         args.repo = Some(
                             raw.next()
@@ -135,20 +141,141 @@ fn repos(only: Option<&PathBuf>, all: bool) -> Result<Vec<Repo>, Failure> {
     Ok(opened.into_iter().filter_map(|r| r.map_err(|e| eprintln!("wtt: {e}")).ok()).collect())
 }
 
+#[derive(Serialize)]
+struct List {
+    worktrees: Vec<Facts>,
+}
+
 fn list(args: &Args) -> Result<(), Failure> {
+    let programs = thread::spawn(facts::programs);
     let repos = repos(args.repo.as_ref(), args.all)?;
-    let trees: Vec<_> = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t))).collect();
-    let trees: Vec<_> = trees.into_iter().filter(|(_, t)| args.all || !t.main_checkout).collect();
+    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+    let trees: Vec<_> = trees.filter(|(_, t)| args.all || !t.main_checkout).collect();
     let registered = repos.iter().flat_map(|r| &r.trees).filter(|t| !t.main_checkout);
     let registered: Vec<&Path> = registered.map(|t| t.path.as_path()).collect();
-    let programs = facts::programs();
-    let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered, programs.as_ref()));
+    let programs = programs.join().ok().flatten();
+    let worktrees = git::parallel(&trees, |(r, t)| {
+        let mut f = facts::facts(r, t, &registered, programs.as_ref());
+        f.size = if args.size { facts::size(&t.path) } else { None };
+        f
+    });
     if args.json {
-        println!("{}", json!({ "worktrees": all }));
-        return Ok(());
-    }
-    for w in &all {
-        println!("{}  {}", w.path, w.branch.as_deref().unwrap_or("-"));
+        println!("{}", serde_json::to_string(&List { worktrees }).unwrap_or_default());
+    } else {
+        print_list(&worktrees, args.size);
     }
     Ok(())
+}
+
+fn print_list(all: &[Facts], sizes: bool) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let number = |sign, n: Option<u64>| n.map_or("?".to_string(), |n| format!("{sign}{n}"));
+    for group in all.chunk_by(|a, b| a.repo == b.repo) {
+        println!("{}", style("1", &short(&group[0].repo)));
+        let rows: Vec<Vec<String>> = group
+            .iter()
+            .map(|w| {
+                let state = serde_json::to_value(w.state).ok().and_then(|s| Some(s.as_str()?.to_string()));
+                let mut row = vec![
+                    plain(&w.name),
+                    plain(w.branch.as_deref().unwrap_or("-")),
+                    state.unwrap_or_default(),
+                    w.committed.map_or("?".into(), |c| age(now - c)),
+                    format!("{} {}", number('+', w.ahead), number('-', w.behind)),
+                ];
+                if sizes {
+                    row.push(w.size.map_or("?".into(), human));
+                }
+                row
+            })
+            .collect();
+        let widths: Vec<usize> =
+            (0..rows[0].len()).map(|c| rows.iter().map(|r| width(&r[c])).max().unwrap_or(0)).collect();
+        for (w, row) in group.iter().zip(&rows) {
+            let pad = |c: usize| " ".repeat(widths[c] - width(&row[c]));
+            let cells = row.iter().enumerate().map(|(c, text)| match c {
+                2 if w.finished => style("32", text) + &pad(c),
+                // Numbers line up on the right.
+                3 | 5 => pad(c) + text,
+                _ => text.clone() + &pad(c),
+            });
+            let line = format!("  {}  {}", cells.collect::<Vec<_>>().join("  "), style("33", &notes(w)));
+            println!("{}", line.trim_end());
+        }
+    }
+    let finished = all.iter().filter(|w| w.finished).count();
+    // The size of a main checkout holds that of the worktrees inside it.
+    let inside = |w: &Facts| all.iter().any(|o| o.path != w.path && Path::new(&w.path).starts_with(&o.path));
+    let total: u64 = if sizes { all.iter().filter(|w| !inside(w)).filter_map(|w| w.size).sum() } else { 0 };
+    let disk = if sizes { format!(", {} on disk", human(total)) } else { String::new() };
+    println!("{}, {finished} finished{disk}", count(all.len(), "worktree"));
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// What is in the way of removing it, in a few words. The names are in the JSON.
+fn notes(w: &Facts) -> String {
+    let words = w.blockers.iter().filter(|b| b.kind != "main").map(|b| match (b.kind, b.names.len()) {
+        ("commits", n) => format!("{} only here", count(n, "commit")),
+        ("missing", _) => "missing".to_string(),
+        ("other-disk", _) => "on another disk".to_string(),
+        ("nested", n) => format!("{} inside", count(n, "worktree")),
+        ("operation" | "busy" | "locked" | "unknown", _) => format!("{}: {}", b.kind, plain(&b.names.join(", "))),
+        (kind, n) => format!("{n} {kind}"),
+    });
+    words.collect::<Vec<_>>().join(", ")
+}
+
+/// How long ago, in the largest unit that fits.
+fn age(seconds: i64) -> String {
+    const UNITS: [(i64, i64, &str); 6] = [
+        (3600, 60, "m"),
+        (86400, 3600, "h"),
+        (14 * 86400, 86400, "d"),
+        (63 * 86400, 7 * 86400, "w"),
+        (365 * 86400, 30 * 86400, "mo"),
+        (i64::MAX, 365 * 86400, "y"),
+    ];
+    if seconds < 60 {
+        return "now".into();
+    }
+    UNITS.iter().find(|u| seconds < u.0).map_or(String::new(), |(_, unit, name)| format!("{}{name}", seconds / unit))
+}
+
+fn human(bytes: u64) -> String {
+    let (mut n, mut unit) = (bytes as f64 / 1024.0, 0);
+    while n >= 1000.0 && unit < 3 {
+        n /= 1024.0;
+        unit += 1;
+    }
+    format!("{n:.*}{}", if n < 10.0 && unit > 0 { 1 } else { 0 }, ["K", "M", "G", "T"][unit])
+}
+
+/// A name may hold a line break, or an escape that a terminal would obey.
+fn plain(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+/// Columns on the screen, near enough: letters of the east take two, and an accent on its own none.
+fn width(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c as u32 {
+            0x300..0x370 => 0,
+            0x1100..0x1160 | 0x2e80..0xd7a4 | 0xf900..0xfb00 | 0xff00..0xff61 | 0x1f300..0x1fb00 => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// The path with ~ for the home folder.
+fn short(path: &str) -> String {
+    let home = env::home_dir().and_then(|h| Path::new(path).strip_prefix(h).ok().map(|p| format!("~/{}", p.display())));
+    plain(&home.unwrap_or_else(|| path.to_string()))
+}
+
+fn style(code: &str, text: &str) -> String {
+    let on = std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
+    if on && !text.is_empty() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_string() }
 }

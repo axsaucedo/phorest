@@ -29,6 +29,7 @@ pub struct Facts {
     pub ignored: Option<usize>,
     pub busy: Option<Vec<Busy>>,
     pub blockers: Vec<Blocker>,
+    pub size: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -94,7 +95,14 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
         ignored: count(|s| &s.ignored),
         busy,
         blockers,
+        size: None,
     }
+}
+
+/// Bytes on disk. du says nothing useful when it could not look into a folder, and fails then.
+pub fn size(path: &Path) -> Option<u64> {
+    let out = read(Command::new("du").args(["-s", "-k"]).arg(path).stdin(Stdio::null()))?;
+    text(&out).split_whitespace().next()?.parse::<u64>().ok().map(|k| k * 1024)
 }
 
 fn blockers(

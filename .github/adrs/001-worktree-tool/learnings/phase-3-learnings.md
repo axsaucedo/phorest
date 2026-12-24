@@ -8,3 +8,10 @@
 - 2026-12-24. `git fetch . COMMIT:refs/heads/main` keeps main also with `fetch.prune` set and with protocol version 0. Both were doubted and run.
 - 2026-12-24. A refusal that git gives only at `git branch` comes after main has moved. `fix` beside `fix/z` and a file in the place of a folder had to be asked before.
 - 2026-12-24. The error that `main.rs` prints for `--json` goes through a map that sorts its fields. `update` prints its own document to keep the order of ADR-002.
+- 2026-12-24. `git merge-tree` reads `.gitattributes` from the folder it starts in. With another branch checked out there, a `merge=union` line of main is missed and it reports a conflict that `git merge` on main does not have. `GIT_ATTR_SOURCE` set to the commit of main gives the right answer.
+- 2026-12-24. With the same dates and signer, the commit of `merge-tree` and `commit-tree` has the same hash as that of `git merge --no-ff`. Comparing one hash compares tree, parents, author, message and signature.
+- 2026-12-24. A landing that first brings main up to date and then merges moves main twice, and a conflict or a file in the way would leave it half way. The merge commit is made on top of what origin has, so main moves once or not at all.
+- 2026-12-24. A branch whose commits all came by cherry-pick is `new` once main has it, since its reflog has no entry that starts with `commit`. A cut off landing knows it by the merge commit in main.
+- 2026-12-24. Where main is checked out has to be read right before main moves. A `git switch` in between made the fast-forward land on the other branch. `wtt update` reads it right before too, but a gap of a few git calls stays in both.
+- 2026-12-24. `git hook list NAME` says which hooks git would run, those from the settings too, and leaves out a file that is not executable. It was run with git 2.54 only. If a git does not know it, no hook is named.
+- 2026-12-24. If git itself dies while it writes the files of main's checkout, `index.lock` and some new files stay. Spike 7 ran this. A second landing refuses until a person clears them. If only `wtt` dies, git ends its work and the second run goes on.

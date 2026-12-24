@@ -24,6 +24,16 @@ pub struct Repo {
     /// Those that wtt has removed and that can be restored. They are in `trees` no more.
     pub trash: Vec<Tree>,
     refs: OnceLock<Refs>,
+    commits: OnceLock<HashMap<String, Commit>>,
+}
+
+/// What git says about one commit. It cannot change while the tips of main stay the same.
+#[derive(Clone)]
+pub struct Commit {
+    pub tree: String,
+    pub time: i64,
+    /// Behind and ahead of each tip of main, in their order.
+    pub against: Vec<(u64, u64)>,
 }
 
 pub struct Refs {
@@ -59,6 +69,11 @@ impl Repo {
     pub fn refs(&self) -> &Refs {
         self.refs.get_or_init(|| refs(&self.dir))
     }
+
+    /// One question answers for the tips of all branches. A detached commit is asked for by itself.
+    pub fn commit(&self, commit: &str) -> Option<Commit> {
+        self.commits.get_or_init(|| commits(self)).get(commit).cloned().or_else(|| lone_commit(self, commit))
+    }
 }
 
 fn refs(dir: &Path) -> Refs {
@@ -88,6 +103,35 @@ fn refs(dir: &Path) -> Refs {
         Main { tips, on_origin: origin.contains_key(&name), name }
     });
     Refs { branches, main }
+}
+
+/// The tips of all branches and of origin's main. Empty if git cannot read one of them, or is older than 2.41.
+fn commits(repo: &Repo) -> HashMap<String, Commit> {
+    let main = repo.refs().main.as_ref();
+    let mut format = "--format=%(objectname) %(tree) %(committerdate:unix)".to_string();
+    format.extend(main.iter().flat_map(|m| &m.tips).map(|t| format!(" %(ahead-behind:{t})")));
+    let origin = main.map_or("refs/heads".into(), |m| format!("refs/remotes/origin/{}", m.name));
+    let list = read(&mut git(&repo.dir, &["for-each-ref", &format, "refs/heads", &origin])).unwrap_or_default();
+    let commit = |l: &str| {
+        let f: Vec<&str> = l.split(' ').collect();
+        let numbers: Vec<u64> = f.get(3..)?.iter().filter_map(|n| n.parse().ok()).collect();
+        let against = numbers.chunks_exact(2).map(|n| (n[1], n[0])).collect();
+        Some((f[0].to_string(), Commit { tree: f[1].into(), time: f[2].parse().ok()?, against }))
+    };
+    text(&list).lines().filter_map(commit).collect()
+}
+
+fn lone_commit(repo: &Repo, commit: &str) -> Option<Commit> {
+    let said = line(&mut git(&repo.dir, &["log", "--max-count=1", "--format=%T %ct", commit]))?;
+    let (tree, time) = said.split_once(' ')?;
+    let count = |tip: &String| {
+        let range = format!("{tip}...{commit}");
+        let n = line(&mut git(&repo.dir, &["rev-list", "--count", "--left-right", &range]))?;
+        let (behind, ahead) = n.split_once('\t')?;
+        Some((behind.parse().ok()?, ahead.parse().ok()?))
+    };
+    let against = repo.refs().main.iter().flat_map(|m| &m.tips).map(count).collect::<Option<_>>()?;
+    Some(Commit { tree: tree.into(), time: time.parse().ok()?, against })
 }
 
 pub struct Tree {
@@ -339,8 +383,8 @@ pub fn open(common: &Path) -> Result<Repo, String> {
         .find_map(|d| read(&mut git(&d, &["worktree", "list", "--porcelain", "-z"])).map(|l| (d, l)))
         .ok_or_else(|| format!("{}: git cannot read this repository", path_.display()))?;
 
-    let mut repo =
-        Repo { path: path_.into(), common: common.into(), dir, trees: vec![], trash: vec![], refs: OnceLock::new() };
+    let (refs, commits) = (OnceLock::new(), OnceLock::new());
+    let mut repo = Repo { path: path_.into(), common: common.into(), dir, trees: vec![], trash: vec![], refs, commits };
     let fields: Vec<&[u8]> = list.split(|b| *b == 0).collect();
     // An empty field ends an entry. The first entry is the main checkout.
     for (i, entry) in fields.split(|f| f.is_empty()).filter(|e| !e.is_empty()).enumerate() {

@@ -1,6 +1,6 @@
 //! What wtt knows about a worktree.
 
-use crate::git::{CACHES, Repo, Temp, Tree, git, line, merged_tree, read, text};
+use crate::git::{CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -71,11 +71,9 @@ impl State {
 /// Everything about one worktree, read now. `registered` are the paths of all worktrees we know of. What removes a
 /// worktree asks this function too, so that the list and the removal cannot disagree.
 pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&Programs>) -> Facts {
-    let head = tree.head.as_deref();
+    let head = tree.head.as_ref().and_then(|h| repo.commit(h));
     // With a diverged main the numbers are those against the local one.
-    let main = repo.refs().main.as_ref().and_then(|m| m.tips.first());
-    let (behind, ahead) = head.zip(main).and_then(|(h, m)| behind_ahead(repo, m, h)).unzip();
-    let committed = head.and_then(|h| line(&mut git(&repo.dir, &["rev-list", "--max-count=1", "--timestamp", h])));
+    let (behind, ahead) = head.as_ref().and_then(|c| c.against.first().copied()).unzip();
     let status = tree.admin.as_ref().and_then(|_| status(&tree.path));
     let count = |f: fn(&Status) -> &Vec<String>| status.as_ref().filter(|s| s.whole).map(|s| f(s).len());
     let state = state(repo, tree);
@@ -90,7 +88,7 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
         main_checkout: tree.main_checkout,
         state,
         finished: state.finished(),
-        committed: committed.and_then(|c| c.split(' ').next()?.parse().ok()),
+        committed: head.map(|c| c.time),
         ahead,
         behind,
         changed: count(|s| &s.changed),
@@ -255,7 +253,7 @@ fn state(repo: &Repo, tree: &Tree) -> State {
     }
     let Some(tip) = refs.branches.get(branch) else { return State::New }; // no commit yet, so none that main lacks
     let reflog = reflog(repo, branch);
-    let each: Vec<State> = main.tips.iter().map(|m| state_against(repo, m, tip, &reflog)).collect();
+    let each: Vec<State> = (0..main.tips.len()).map(|m| state_against(repo, main, m, tip, &reflog)).collect();
     match each[..] {
         [one] => one,
         [a, b] if a == b => a,
@@ -272,31 +270,23 @@ fn reflog(repo: &Repo, branch: &str) -> Vec<(String, String)> {
     text(&log).lines().filter_map(|l| l.split_once(' ')).map(|(c, m)| (c.to_string(), m.to_string())).collect()
 }
 
-fn state_against(repo: &Repo, main: &str, tip: &str, reflog: &[(String, String)]) -> State {
+fn state_against(repo: &Repo, main: &Main, nth: usize, tip: &str, reflog: &[(String, String)]) -> State {
+    let main = &main.tips[nth];
     let own_commit = reflog.iter().any(|(_, message)| message.starts_with("commit"));
-    if behind_ahead(repo, main, tip).is_some_and(|(_, ahead)| ahead == 0) {
+    let (Some(at), Some(main_at)) = (repo.commit(tip), repo.commit(main)) else { return State::Open };
+    if at.against.get(nth).is_some_and(|(_, ahead)| *ahead == 0) {
         return if own_commit { State::Merged } else { State::New };
     }
     let start = reflog.last().filter(|(_, message)| message.starts_with("branch: Created from"));
     let Some((start, _)) = start.filter(|_| own_commit) else { return State::Open };
-    let trees = [main, tip, start].map(|c| format!("{c}^{{tree}}"));
-    let trees = read(&mut git(&repo.dir, &["rev-parse", &trees[0], &trees[1], &trees[2]])).unwrap_or_default();
-    let trees = text(&trees);
-    let [main_tree, tip_tree, start_tree] = trees.lines().collect::<Vec<_>>()[..] else { return State::Open };
-    let adds_nothing = |base| merged_tree(repo, base, main, tip).is_some_and(|t| t == main_tree);
+    let adds_nothing = |base| merged_tree(repo, base, main, tip).is_some_and(|t| t == main_at.tree);
+    let start_tree = || line(&mut git(&repo.dir, &["rev-parse", &format!("{start}^{{tree}}")]));
     // The second question sees what main took back: after a merge git's own base is the branch itself.
-    if tip_tree != start_tree && adds_nothing(None) && adds_nothing(Some(start)) {
+    if adds_nothing(None) && adds_nothing(Some(start)) && start_tree().is_some_and(|t| t != at.tree) {
         State::Squashed
     } else {
         State::Open
     }
-}
-
-fn behind_ahead(repo: &Repo, main: &str, commit: &str) -> Option<(u64, u64)> {
-    let range = format!("{main}...{commit}");
-    let n = line(&mut git(&repo.dir, &["rev-list", "--count", "--left-right", &range]))?;
-    let (behind, ahead) = n.split_once('\t')?;
-    Some((behind.parse().ok()?, ahead.parse().ok()?))
 }
 
 #[derive(Default)]

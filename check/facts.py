@@ -936,6 +936,45 @@ def size():
     same({x["size"] for x in plain.values()}, {None})
 
 
+# Pinned although it is no answer of wtt: git's start is most of the time of a list, and one more question for each
+# worktree is seen by nobody until the owner waits for 170 of them. Fewer calls are welcome, more need a reason.
+@check("rule", "a list starts git only so often for each worktree, and most questions once for a repository")
+def git_calls():
+    p, tools = place("git_calls"), place("git_calls_tools")
+    write(tools / "git", f'#!/bin/sh\necho x >>"{tools}/calls"\nexec /usr/bin/git "$@"\n')
+    (tools / "git").chmod(0o755)
+    r = repo(p / "r")
+
+    def calls():
+        write(tools / "calls", "")
+        states = {w["name"]: w["state"] for w in listed(p, env={"PATH": f"{tools}:{lib.ENV['PATH']}"}).values()}
+        return states, len((tools / "calls").read_text().split())
+
+    def squashed():
+        commit(worktree(r, "squashed"), "s"), git(r, "merge", "-q", "--squash", "squashed"), git(r, "commit", "-qm", "squash")
+
+    steps = [
+        # Two for the current folder, worktree list, and two for the refs. Status, ls-files and rev-list are for the
+        # worktree.
+        ("fresh", "new", 5 + 3, lambda: worktree(r, "fresh")),
+        ("ignored", "new", 3, lambda: write(worktree(r, "ignored") / ".env")),
+        ("unmoved", "open", 3, lambda: commit(worktree(r, "unmoved"), "u")),
+        # Two trial merges and the tree of the start. The merge drivers are asked for once in a repository, and main has
+        # moved now, so the one before needs a trial merge too.
+        ("squashed", "squashed", 6 + 1 + 1, squashed),
+        ("open", "open", 4, lambda: commit(worktree(r, "open", start="HEAD~"), "o")),
+        # Its commit is the tip of no branch.
+        ("detached", "detached", 5, lambda: commit(worktree(r, "detached", "--detach"), "d")),
+    ]
+    before = 0
+    for name, state, most, make in steps:
+        make()
+        states, now = calls()
+        same(states[name], state, name)
+        assert now - before <= most, f"{name}: {now - before} calls more, not {most}"
+        before = now
+
+
 @check("rule", "list --json has exactly the fields of ADR-002")
 def fields():
     p = place("fields")

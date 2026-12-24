@@ -240,7 +240,7 @@ def nested(r, w): r.wt("inner", path=w / "in")
 @case("nested ignored", ["data"], force=False)
 def nested_in_ignored_folder(r, w): r.wt("inner", path=w / "data/in")
 
-@case("main", force=False)
+@case("main nested", [".github/worktrees/w"], ["ignored"], force=False)
 def main_checkout(r, w): return r.path
 
 @case("main", force=False)

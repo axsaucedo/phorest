@@ -200,3 +200,68 @@ def usage():
         assert r.stderr
         assert set(answer(p, *args, code=2)) == {"error"}, args
     same(wtt(p, "--help").returncode, 0)
+
+
+# Numbers
+
+
+@check("live", "changed, untracked and ignored count what git finds, whatever the settings hide")
+def counts():
+    p = place("counts")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    clean = worktree(r, "clean")
+    write(w / "a.txt", "edited\n")
+    write(w / "staged\nname"), git(w, "add", "staged\nname")
+    git(w, "mv", "b.txt", "moved.txt")  # one entry, though two names
+    write(w / "u1"), write(w / "new/u2"), write(w / "new/u3")  # three files, two of them in one folder
+    write(w / ".env"), write(w / "logs/1"), write(w / "logs/2")  # one file and one folder
+    git(r, "config", "status.showUntrackedFiles", "no")
+    got = listed(p)
+    # git's other words for the same files.
+    names = lambda *a: [x for x in git(w, *a, "-z").split("\0") if x]
+    want = [
+        len(names("diff", "HEAD", "--name-only", "-M")),
+        len(names("ls-files", "--others", "--exclude-standard")),
+        len(names("ls-files", "--others", "--ignored", "--exclude-standard", "--directory")),
+    ]
+    same(want, [3, 3, 2], "the reference")
+    same([got[str(w)][k] for k in ("changed", "untracked", "ignored")], want)
+    same([got[str(clean)][k] for k in ("changed", "untracked", "ignored")], [0, 0, 0])
+
+
+@check("rule", "a known cache is an ignored folder with one of four names, and nothing else is")
+def caches():
+    p = place("caches")
+    r = repo(p / "r")
+    write(r / ".git/info/exclude", "__pycache__/\n")
+    cache, data = worktree(r, "cache"), worktree(r, "data")
+    write(cache / "target/x"), write(cache / "sub/node_modules/y/z"), write(cache / "__pycache__/c")
+    write(cache / "sub/.venv/.gitignore", "# made by venv\n*\n"), write(cache / "sub/.venv/bin/python"), write(cache / "sub/.venv/pyvenv.cfg")
+    (data / "target").symlink_to(p)  # a link
+    write(data / "sub/target", "a file\n")
+    write(data / "logs/target/x")  # inside another ignored folder, which is what is named
+    write(data / ".venv/bin/python")  # not ignored at all
+    write(data / "cached/.gitignore", "*\n"), write(data / "cached/x")  # its own ignore file, but not a known name
+    got = listed(p)
+    same([got[str(cache)][k] for k in ("changed", "untracked", "ignored")], [0, 0, 0])
+    same([got[str(data)][k] for k in ("changed", "untracked", "ignored")], [0, 1, 5])
+
+
+@check("live", "committed is the time of the last commit, ahead and behind are counted against main")
+def ahead_behind():
+    p = place("ahead_behind")
+    r = repo(p / "r")
+    w, new, d, u = worktree(r, "w"), worktree(r, "new"), worktree(r, "d", "--detach"), worktree(r, "u")
+    for i in range(3):
+        write(w / "f", str(i)), git(w, "add", "f"), git(w, "commit", "-qm", "x", env={"GIT_COMMITTER_DATE": f"{1700000000 + i} +0900"})
+    commit(r, "1"), commit(r, "2"), commit(d, "3")
+    git(u, "checkout", "-q", "--orphan", "fresh")
+    got = listed(p)
+    log = lambda x: set(git(x, "log", "--format=%H").split())
+    for x in (w, new, d):
+        g = got[str(x)]
+        same((g["ahead"], g["behind"]), (len(log(x) - log(r)), len(log(r) - log(x))), x.name)
+        same(g["committed"], int(git(x, "cat-file", "commit", "HEAD").split("committer ")[1].split("\n")[0].split()[2]), x.name)
+    same((got[str(w)]["ahead"], got[str(w)]["behind"], got[str(w)]["committed"]), (3, 2, 1700000002))
+    same([got[str(u)][k] for k in ("ahead", "behind", "committed")], [None] * 3, "no commit yet")

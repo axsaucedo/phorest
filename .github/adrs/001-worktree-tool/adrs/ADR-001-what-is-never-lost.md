@@ -37,8 +37,9 @@ It never deletes. It moves the whole folder, caches included, into the trash, `w
 - Checks run again right before the move, and the look for programs runs once more after it. If somebody came in between, the worktree goes back.
 - The branch is deleted only if it still points at the commit that was checked.
 - Every step can be stopped and run again. A process that dies leaves the worktree either where it was or restorable.
-- **Trash is a worktree with our lock reason whose folder lies in `worktree-trash/`.** One with our reason anywhere else is a removal or restore that was cut off. It is live and it is listed. `remove` runs every check again and writes a new time; `restore` puts back what is missing and unlocks it. Our own reason is not the `locked` blocker.
-- A restore gives back files, modes, links, times, index, HEAD, branch and an operation in progress, identical. It overwrites nothing: if the path is taken, or the branch name by another commit, it refuses.
+- **Trash is a worktree with our lock reason whose folder lies in `worktree-trash/`.** One with our reason anywhere else is a removal or restore that was cut off. It is live and it is listed. `remove` runs every check again and writes a new time; `restore` takes its name in place of an ID, puts back what is missing and unlocks it. Our own reason is not the `locked` blocker.
+- The branch's reflog is a file that git deletes with the branch, so it is copied into the worktree's git folder first. Without it a restored branch would no longer count as finished.
+- A restore gives back files, modes, links, times, index, HEAD, branch, the branch's reflog and an operation in progress, identical. It overwrites nothing: if anything is at the path, even an empty folder, or if the branch name is taken by another commit, it refuses.
 
 ## What is deleted for good
 

@@ -34,20 +34,22 @@ During a rebase or bisect git shows no branch. The tool shows the one the operat
 
 Every command takes `--json`. Exit 0 is done, 1 is refused or failed, 2 is wrong usage. With `--json` exactly one JSON document goes to stdout, and a failure is `{"error": TEXT}` plus the fields below. A value that could not be found out is `null`, never 0 or empty.
 
-A WORKTREE is a folder name, a branch, `REPO/NAME` or a path, exact. If several match, the command refuses and lists them. Only `go` takes a part of a name.
+Options may stand before or after the words, and `--` ends them. Wrong usage with `--json` is a JSON document too. All times are Unix seconds.
+
+A WORKTREE is a folder name, a branch, `REPO/NAME` or a path, exact, letter case included. The path may be relative, end in a slash or lead through a link; a folder inside a worktree is not the worktree. If several match, the command refuses and lists them. Only `go` takes a part of a name.
 
 | Command | What it does | JSON |
 |---|---|---|
 | `wtt list [--all] [--size] [--repo PATH]` | every linked worktree; `--all` adds the main checkouts | `{"worktrees": [W]}` |
-| `wtt new NAME [--repo PATH]` | brings main up to date, makes the branch NAME from it, in `.github/worktrees/NAME` of the main checkout; adds that folder to `.git/info/exclude` if nothing ignores it; refuses if a branch NAME exists here or on `origin` | `{"path", "branch", "update"}`; `update` is a `result` of `wtt update` |
+| `wtt new NAME [--repo PATH]` | brings main up to date, makes the branch NAME from it, in `.github/worktrees/NAME` of the main checkout; adds that folder to `.git/info/exclude` if nothing ignores it; refuses, and leaves nothing behind, if a branch NAME exists here or on `origin` or if anything is at the path | `{"path", "branch", "update"}`; `update` is a `result` of `wtt update` |
 | `wtt go PART` | prints the path of the one that matches: exact name or branch first, else a part of `REPO/NAME` or branch, any case | `{"path"}`, or `{"error", "matches": [PATH]}` |
-| `wtt diff WORKTREE [--patch]` | commits and files changed since the branch left main, uncommitted and untracked included; `base` is the merge base, `status` is git's letter, `?` for untracked, and `added` and `deleted` are null for a binary file; `--patch` adds a field `patch` | `{"base", "commits": [{"commit", "subject"}], "files": [{"path", "status", "added", "deleted"}]}` |
+| `wtt diff WORKTREE [--patch]` | commits and files changed since the branch left main, uncommitted and untracked included; `base` is the merge base, `status` is git's letter, `?` for untracked files, each one named, and `R` with the new path for a rename, and `added` and `deleted` are null for a binary file; `--patch` adds a field `patch` | `{"base", "commits": [{"commit", "subject"}], "files": [{"path", "status", "added", "deleted"}]}` |
 | `wtt remove WORKTREE [--force]` | moves it to the trash and deletes the branch | `{"removed": T, "forced": [B], "purged": [T]}`, or `{"error", "blockers": [B]}` |
 | `wtt clean [--yes]` | lists the finished ones without blockers; with `--yes` removes them, each checked again | `{"finished": [W], "kept": [W], "removed": [T], "purged": [T]}`; `kept` are finished ones with blockers, `recent` among them |
 | `wtt update [--repo PATH]` | fetches and fast-forwards main in every repository | `{"repos": [{"repo", "main", "result", "detail"}]}`; `result` is `updated`, `current`, `ahead`, `no-remote`, `unreachable`, `diverged` or `blocked`; the last three give exit 1 |
 | `wtt land WORKTREE` | brings main up to date, merges the branch with a merge commit, removes the worktree | `{"commit", "removed": T, "purged": [T]}`; `commit` is also there when only the removal failed. A `merged` one is only removed and `commit` is null. A `squashed`, `new`, `detached` or `unknown` one is refused with the reason. A blocked one gives `{"error", "blockers"}` |
-| `wtt trash [--purge [--days N]]` | lists the trash; purges what is older than N days, 14 if not said | `{"trash": [T], "purged": [T]}` |
-| `wtt restore ID` | puts it back where it was | `{"path", "branch"}` |
+| `wtt trash [--purge [--days N]]` | lists the trash; purges what is older than N days, 14 if not said. N is a whole number from 0; `--days` without `--purge` is wrong usage | `{"trash": [T], "purged": [T]}` |
+| `wtt restore ID` | puts it back where it was; for a cut-off removal the worktree's name will do | `{"path", "branch"}` |
 | `wtt shell` | prints a zsh function, so that `wtt go` and the screen can change the folder | |
 | `wtt` | the screen | |
 
@@ -64,7 +66,7 @@ A fetch has a time limit of 30 seconds and may not ask for a password. When a re
 
 ## The screen
 
-A list in the look described below, drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive, sizes last. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters, Enter leaves and goes to the worktree, `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen.
+A list in the look described below, drawn with `crossterm`, no framework. It shows names at once and fills in the rest as answers arrive, sizes last. `j`/`k`, the arrows and `C-j`/`C-k` move, as in ph. `/` filters as you type. Enter always leaves and goes to the selected worktree. Escape ends the typing and keeps the filter, a second one clears it, and with no filter it leaves. `d` shows the diff, `n` new, `x` remove, `c` clean, `l` land, `u` update, `t` trash, where Enter restores, `?` shows the keys, `q` or Escape leaves. Anything that changes something asks with `y` first and shows what it will do. There is no force on the screen.
 
 It draws on the terminal and prints only the chosen path to stdout.
 

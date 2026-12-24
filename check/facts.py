@@ -800,3 +800,113 @@ def other_disk():
     finally:
         off = lib.run(["hdiutil", "detach", "-quiet", "-force", disk], p)
         assert off.returncode == 0, off.stderr
+
+
+# Who is in it
+
+
+class started:
+    """Processes that say when they are in place, and are gone at the end."""
+
+    def __init__(self):
+        self.all = []
+
+    def __enter__(self):
+        return self
+
+    def __call__(self, line, cwd):
+        p = subprocess.Popen(["/bin/sh", "-c", line + "; echo ready; exec /bin/sleep 300"], cwd=cwd, env=lib.ENV, stdout=subprocess.PIPE)
+        self.all.append(p)
+        assert p.stdout.readline() == b"ready\n"
+        # The shell says ready just before it becomes the sleep.
+        for _ in range(100):
+            if self.program(p.pid) == "sleep":
+                return p.pid
+            time.sleep(0.05)
+        raise AssertionError("the process did not start")
+
+    @staticmethod
+    def program(pid):
+        return subprocess.run(["/bin/ps", "-o", "ucomm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+    def __exit__(self, *_):
+        for p in self.all:
+            p.kill(), p.wait()
+
+
+def lsof_says(pid, path):
+    """Asked for this one process, where wtt asks for all."""
+    out = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", "cwd,3", "-F", "n"], capture_output=True, env=lib.ENV).stdout
+    return any(l == b"n" + str(path).encode() for l in out.split(b"\n"))
+
+
+@check("live", "a program with its folder or an open file in the worktree is seen, one beside it is not")
+def busy():
+    p = place("busy")
+    r = repo(p / "r")
+    names = ["cwd", "deep", "file", "file2", "idle", "caf" + chr(0xE9), "cafe" + chr(0x301) + "2", "new\nline", "back\\slash", "tab\tx"]
+    ws = {n: worktree(r, n, "-b", f"b{i}", at=p / "w" / n) for i, n in enumerate(names)}
+    write(ws["deep"] / "a/b/c")
+    (p / "link").symlink_to(ws["cwd"])
+    with started() as start:
+        want = {n: set() for n in names}
+        for n in names[5:]:
+            want[n].add(start(":", ws[n]))
+        want["cwd"] = {start(":", ws["cwd"]), start(":", p / "link")}
+        want["deep"].add(start(":", ws["deep"] / "a/b"))
+        want["file"].add(start("exec 3<'%s'" % (ws["file"] / "a.txt"), p))
+        assert all(lsof_says(pid, ws["cwd"]) for pid in want["cwd"]) and all(lsof_says(pid, ws["file"] / "a.txt") for pid in want["file"])
+        got = {w["name"]: w for w in listed(p).values()}
+        by = {n: next(w for k, w in got.items() if os.path.samefile(w["path"], ws[n])) for n in names}
+        for n in names:
+            same({b["pid"] for b in by[n]["busy"]}, want[n], n)
+            same({(b["program"], b["pane"]) for b in by[n]["busy"]}, {("sleep", None)} if want[n] else set(), n)
+            same("busy" in kinds(by[n]), bool(want[n]), n)
+        # The caller's own shell counts, wtt itself and the git it runs do not.
+        out = lib.run(["/bin/sh", "-c", f"echo $$; '{lib.WTT}' list --json; :"], ws["idle"], {"WTT_ROOT": str(p)}).stdout.split(b"\n", 1)
+        idle = next(w for w in json.loads(out[1])["worktrees"] if w["name"] == "idle")
+        same([b["pid"] for b in idle["busy"]], [int(out[0])])
+        same(listed(p, cwd=ws["idle"])[str(ws["idle"])]["busy"], [])
+    same([w["name"] for w in listed(p).values() if w["busy"]], [], "they have ended")
+
+
+@check("rule", "when lsof fails, or does not even show its caller, who is in it is unknown")
+def busy_unknown():
+    p = place("busy_unknown")
+    w = worktree(repo(p / "r"), "w")
+    for i, script in enumerate(["exit 1", "exit 0", "echo p1; echo cinit; echo fcwd; echo n/; exit 0", None]):
+        fake = p / f"bin{i}/lsof"
+        path = f"{fake.parent}:{lib.ENV['PATH']}"
+        if script:
+            write(fake, f"#!/bin/sh\n{script}\n"), fake.chmod(0o755)
+        else:
+            path = "/usr/bin:/bin"  # no lsof at all
+        got = listed(p, env={"PATH": path})[str(w)]
+        same(got["busy"], None, str(script))
+        same(set(kinds(got)), {"unknown"}, str(script))
+
+
+# The shape of `ph ls --json`, taken on 2026-12-24 with every value replaced.
+PH = [dict(pane="p7", parent="p1", tab=2, tab_name="t", folder="", program="zsh", kind="claude", session="s", state="working",
+           message="", shell=True, focused=False, temporary=False, zoomed=False)]
+
+
+@check("recorded", "a program is shown with its ph pane, and ph is asked only when PH_SOCK is set")
+def busy_pane():
+    p = place("busy_pane")
+    r = repo(p / "r")
+    w, two = worktree(r, "w"), worktree(r, "two")
+    panes = [PH[0] | {"folder": str(w)}, PH[0] | {"folder": str(two), "pane": "p8"}, PH[0] | {"folder": str(two), "pane": "p9"}]
+    write(p / "panes.json", json.dumps(panes))
+    write(p / "bin/ph", f"#!/bin/sh\necho \"$*\" >> '{p}/asked'\ncat '{p}/panes.json'\n"), (p / "bin/ph").chmod(0o755)
+    env = {"PATH": f"{p}/bin:{lib.ENV['PATH']}"}
+    with started() as start:
+        start(":", w), start(":", two)
+        same([b["pane"] for b in listed(p, env=env)[str(w)]["busy"]], [None])
+        assert not (p / "asked").exists()
+        got = listed(p, env=env | {"PH_SOCK": "/nowhere"})
+        same([b["pane"] for b in got[str(w)]["busy"]], ["p7"])
+        same([b["pane"] for b in got[str(two)]["busy"]], [None], "two panes there, so which one is not known")
+        same((p / "asked").read_text(), "ls --json\n")
+        write(p / "panes.json", "nonsense")
+        same([b["pane"] for b in listed(p, env=env | {"PH_SOCK": "/nowhere"})[str(w)]["busy"]], [None])

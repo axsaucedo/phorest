@@ -283,8 +283,13 @@ fn state_against(repo: &Repo, main: &Main, nth: usize, tip: &str, reflog: &[(Str
     let main = &main.tips[nth];
     let own_commit = reflog.iter().any(|(_, message)| message.starts_with("commit"));
     let (Some(at), Some(main_at)) = (repo.commit(tip), repo.commit(main)) else { return State::Open };
-    if at.against.get(nth).is_some_and(|(_, ahead)| *ahead == 0) {
+    let Some((behind, ahead)) = at.against.get(nth) else { return State::Open };
+    if *ahead == 0 {
         return if own_commit { State::Merged } else { State::New };
+    }
+    // Where main has not moved since, merging gives the tree of the branch.
+    if *behind == 0 && at.tree != main_at.tree {
+        return State::Open;
     }
     let start = reflog.last().filter(|(_, message)| message.starts_with("branch: Created from"));
     let Some((start, _)) = start.filter(|_| own_commit) else { return State::Open };

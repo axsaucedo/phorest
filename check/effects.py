@@ -735,6 +735,36 @@ def purge_only_ours():
     same(os.listdir(p / "outside"), [])
 
 
+@check("live", "what a program uses is not purged, nor anything when lsof gives no answer, and it stays whole")
+def purge_in_use():
+    p = place("purge_in_use")
+    r = repo(p / "r")
+    ws = {n: full(r, n)[0] for n in ("sits", "reads")} | {n: worktree(r, n) for n in ("free", "later")}
+    [without_private_ref(ws[n]) for n in ("sits", "reads")]
+    want = {n: whole(r, w) for n, w in ws.items()}
+    ts = {n: answer(p, "remove", n, "--force")["removed"] for n in ("sits", "reads", "free")}
+    # As the real lsof, but without an answer.
+    write(p / "bin/lsof", "#!/bin/sh\nexit 1\n"), (p / "bin/lsof").chmod(0o755)
+    doc = answer(p, "trash", "--purge", "--days", "0", code=1, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
+    same((doc["purged"], {t["id"] for t in doc["trash"]}), ([], {t["id"] for t in ts.values()}))
+    assert "lsof" in doc["error"], doc["error"]
+    with started() as start:
+        pids = {"sits": start(":", in_trash(ts["sits"]) / "logs/deep"), "reads": start(f"exec 3<'{in_trash(ts['reads'])}/a.txt'", p)}
+        doc = answer(p, "trash", "--purge", "--days", "0", code=1)
+        same([t["id"] for t in doc["purged"]], [ts["free"]["id"]])
+        for n, pid in pids.items():
+            assert ts[n]["id"] in doc["error"] and str(pid) in doc["error"], doc["error"]
+            same(files(in_trash(ts[n])), {k.removeprefix("file "): v for k, v in want[n].items() if k.startswith("file ")}, n)
+        # At the end of a removal the old ones are left too, and the removal itself is done.
+        [age(ts[n], 20) for n in pids]
+        out = wtt(p, "remove", "later", "--json")
+        same((out.returncode, json.loads(out.stdout)["purged"]), (0, []))
+        assert all(ts[n]["id"] in out.stderr.decode() for n in pids), out.stderr
+    answer(p, "restore", ts["sits"]["id"])
+    back(want["sits"], r, ws["sits"], "still whole")
+    same([t["id"] for t in answer(p, "trash", "--purge")["purged"]], [ts["reads"]["id"]], "tried again when nobody is there")
+
+
 @check("live", "a purge that was cut off is ended by the next one, and what it had begun is not handed back as whole")
 def purge_cut_off():
     p = place("purge_cut_off")

@@ -321,6 +321,33 @@ def update_filter():
     same(git(r, "status", "--porcelain"), "")
 
 
+@check("live", "a tag or a branch of origin that only this repository still has survives update and new, whatever the settings prune")
+def update_prunes_nothing():
+    p = cloned("prunes_nothing")
+    r = p / "r"
+    push(p, {"x": "x\n"}, "old"), git(r, "fetch", "-q", "origin"), git(p / "origin.git", "branch", "-qD", "old")
+    git(r, "switch", "-q", "--detach"), commit(r, "own"), git(r, "tag", "light"), commit(r, "own2"), git(r, "tag", "-a", "-m", "x", "full")
+    git(r, "switch", "-q", "main")
+    for key in ("fetch.prune", "fetch.pruneTags", "remote.origin.prune", "remote.origin.pruneTags"):
+        git(r, "config", key, "true")
+    q = moved(p, place("prunes_nothing_twin"))
+    held = lambda d: git(d, "for-each-ref", "refs/tags", "refs/remotes/origin/old")
+    before = held(r)
+    same(len(before.split("\n")), 3)
+    push(p, {"one": "x\n"})
+    same(update(p)["result"], "updated")
+    same(held(r), before, "update")
+    push(p, {"two": "x\n"})
+    same(answer(p, "new", "w", cwd=r)["update"], "updated")
+    same(held(r), before, "new")
+    git(r, "switch", "-qc", "other")
+    push(p, {"three": "x\n"})
+    same(update(p)["result"], "updated")
+    same(held(r), before, "update, with main checked out nowhere")
+    git(q / "r", "fetch", "-q", "origin")
+    same(held(q / "r"), "", "plain git deletes all three")
+
+
 def alive(pid):
     return subprocess.run(["/bin/ps", "-p", str(pid)], capture_output=True).returncode == 0
 

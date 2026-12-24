@@ -60,8 +60,9 @@ def setup():
 
 def cleanup():
     # A check may leave a folder without write permission behind.
-    for d, _, _ in os.walk(TMP):
-        os.chmod(d, 0o700)
+    for d, inside, _ in os.walk(TMP):
+        for x in inside:
+            os.path.islink(f"{d}/{x}") or os.chmod(f"{d}/{x}", 0o700)
     shutil.rmtree(TMP, ignore_errors=True)
 
 

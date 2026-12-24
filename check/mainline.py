@@ -1,0 +1,376 @@
+"""Phase 3: update and new, against a twin where plain git does the same.
+
+Somebody else really pushes to a bare repository that both twins call origin. Then wtt runs in one and git in the other.
+"""
+
+import hashlib
+import os
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import lib
+from lib import answer, check, commit, git, on_terminal, place, repo, same, worktree, write, wtt
+
+NEVER = "--ff-only", "--no-overwrite-ignore", "--no-autostash"
+
+
+def moved(src, dst):
+    """A copy of a whole place that knows its own paths. The commits are the same, so twins can be compared by hash."""
+    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+    for f in [*dst.rglob(".git"), *dst.rglob("gitdir"), *dst.rglob("config")]:
+        if f.is_file() and str(src) in f.read_text():
+            f.write_text(f.read_text().replace(str(src), str(dst)))
+    return dst
+
+
+def cloned(name):
+    """A place with r, a clone of origin.git with one commit on main."""
+    template = lib.TMP / "template-cloned"
+    if not template.exists():
+        git(lib.TMP, "clone", "-q", "--bare", repo(template / "seed"), template / "origin.git")
+        shutil.rmtree(template / "seed")
+        git(template, "clone", "-q", template / "origin.git", template / "r")
+    return moved(template, place(name))
+
+
+def push(p, files, branch="main"):
+    """Somebody else pushes one commit to origin."""
+    other = lib.TMP / "somebody" / f"{p.name}-{time.time_ns()}"
+    other.parent.mkdir(exist_ok=True)
+    git(p, "clone", "-q", p / "origin.git", other)
+    if branch != "main":
+        git(other, "switch", "-qc", branch)
+    for name, text in files.items():
+        write(other / name, text)
+        git(other, "add", "-f", "--", name)
+    git(other, "commit", "-qm", "from somebody else")
+    git(other, "push", "-q", "origin", branch)
+    return git(other, "rev-parse", "HEAD")
+
+
+def files(d):
+    """Every file and folder below d by content and mode, without the git folder."""
+    out = {}
+    for base, dirs, names in os.walk(d):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        for x in [*dirs, *(n for n in names if n != ".git")]:
+            f = Path(base) / x
+            what = os.readlink(f) if f.is_symlink() else "" if f.is_dir() else hashlib.sha256(f.read_bytes()).hexdigest()
+            out[str(f.relative_to(d))] = (what, f.lstat().st_mode)
+    return out
+
+
+def state(p, remotes=True):
+    """All that a person would call the state of the repository r in p: refs, and files, index and status of each worktree."""
+    r = p / "r"
+    trees = [l[9:] for l in git(r, "worktree", "list", "--porcelain").split("\n") if l.startswith("worktree ")]
+    out = {"list": git(r, "worktree", "list", "--porcelain").replace(str(p), ""), "files": files(r)}
+    out["refs"] = git(r, "for-each-ref", *(() if remotes else ("refs/heads", "refs/tags", "refs/stash")))
+    out["config"] = (r / ".git/config").read_text().replace(str(p), "")
+    out["exclude"] = (r / ".git/info/exclude").read_text() if (r / ".git/info/exclude").exists() else None
+    for t in filter(os.path.isdir, trees):
+        out[t.replace(str(p), "")] = (files(t), git(t, "ls-files", "-s", "-v"), git(t, "status", "--porcelain", "--ignored"))
+    return out
+
+
+def differ(a, b):
+    return {k: (a.get(k), b.get(k)) for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+
+
+def update(p, code=0, **kw):
+    """The answer of wtt update about r."""
+    doc = answer(p, "update", code=code, **kw)
+    same("error" in doc, bool(code))
+    one = [x for x in doc["repos"] if x["repo"] == str(p / "r")]
+    same((len(one), list(one[0])), (1, ["repo", "main", "result", "detail"]))
+    return one[0]
+
+
+# The real event
+
+
+@check("live", "somebody pushes, and update leaves refs, files, index and status as plain git does, wherever main is checked out")
+def update_event():
+    for at in ("main checkout", "linked worktree", "nowhere"):
+        p = cloned(f"update_event_{at.split()[0]}")
+        r = p / "r"
+        if at != "main checkout":
+            git(r, "switch", "-qc", "other")
+        main = {"main checkout": r, "linked worktree": r / ".github/worktrees/m"}.get(at)
+        if at == "linked worktree":
+            git(r, "worktree", "add", "-q", ".github/worktrees/m", "main")
+        feat = worktree(r, "feat")
+        commit(feat, "own"), write(feat / "a.txt", "edited\n")
+        for d in {r, main} - {None}:  # work that is not in the way
+            write(d / "b.txt", "edited\n"), write(d / "loose"), write(d / ".env"), write(d / "staged"), git(d, "add", "staged")
+        q = moved(p, place(f"{p.name}_twin"))
+        tip = push(p, {"a.txt": "theirs\n", "new/file": "theirs\n"})
+        shutil.rmtree(q / "origin.git"), shutil.copytree(p / "origin.git", q / "origin.git")
+        same(update(p), {"repo": str(r), "main": "main", "result": "updated", "detail": "1 commit"}, at)
+        if main:
+            there = q / main.relative_to(p)
+            git(there, "fetch", "-q", "origin"), git(there, "merge", "-q", "--ff-only", "origin/main")
+        else:
+            git(q / "r", "fetch", "-q", "origin", "main:main")
+        same(differ(state(p), state(q)), {}, at)
+        same(git(r, "rev-parse", "main"), tip)
+        same(git(r, "reflog", "main", "--format=%H"), git(q / "r", "reflog", "main", "--format=%H"))
+        before = state(p)
+        same(update(p)["result"], "current")
+        same(differ(state(p), before), {}, "a second time changes nothing")
+
+
+# What main is, and where
+
+
+@check("live", "ahead, diverged, no remote and unreachable are told apart, and main stays where plain git leaves it")
+def update_states():
+    for name, code in {"ahead": 0, "diverged": 1, "no-remote": 0, "unreachable": 1}.items():
+        p = cloned(f"update_{name}")
+        r = p / "r"
+        if name in ("ahead", "diverged"):
+            commit(r, "own")
+        if name != "ahead":
+            push(p, {"theirs": "x\n"})
+        if name == "no-remote":
+            git(r, "remote", "remove", "origin")
+        if name == "unreachable":
+            shutil.move(p / "origin.git", p / "away")
+        before = state(p, remotes=False)
+        got = update(p, code)
+        same((got["main"], got["result"]), ("main", name))
+        same(differ(state(p, remotes=False), before), {}, name)
+        git(r, "switch", "-qc", "other")
+        plain = lib.run(["git", "fetch", "origin", "main:main"], r)
+        same(plain.returncode == 0, False, name)
+        same(git(r, "rev-parse", "main"), before["refs"].split()[0], "git does not move it either")
+    assert "1 commit" in update(lib.TMP / "update_diverged", 1)["detail"]
+    # What an earlier fetch brought is used even when origin is away now, and the answer still says that it is.
+    p = cloned("update_last_known")
+    tip = push(p, {"theirs": "x\n"})
+    git(p / "r", "fetch", "-q", "origin"), shutil.move(p / "origin.git", p / "away")
+    same(update(p, 1)["result"], "unreachable")
+    same((git(p / "r", "rev-parse", "HEAD"), git(p / "r", "status", "--porcelain")), (tip, ""))
+
+
+def refused(p, word, code=1):
+    """update says blocked with this word, and nothing but origin's refs changed."""
+    before = state(p, remotes=False)
+    got = update(p, code)
+    same(got["result"], "blocked", got)
+    assert word in got["detail"], got
+    same(differ(state(p, remotes=False), before), {}, word)
+
+
+@check("live", "a file in the way of the update stops it, tracked, untracked or ignored, and git itself stops there too")
+def update_in_the_way():
+    cases = {
+        "edited": ("a.txt", "a.txt"), "staged": ("a.txt", "a.txt"), "untracked": ("new", "new"), "ignored": (".env", ".env"),
+        "ignored folder": ("logs/run.txt", "logs"), "ignored cache": ("target/x", "target"), "autostash": ("a.txt", "a.txt"),
+    }
+    for name, (mine, theirs) in cases.items():
+        p = cloned(f"way_{name.replace(' ', '_')}")
+        r = p / "r"
+        write(r / mine, "MINE\n")
+        if name == "staged":
+            git(r, "add", mine)
+        if name == "autostash":
+            git(r, "config", "merge.autoStash", "true")
+        push(p, {theirs: "theirs\n"})
+        refused(p, theirs)
+        same((r / mine).read_text(), "MINE\n", name)
+        assert lib.run(["git", "merge", *NEVER, "origin/main"], r).returncode, f"{name}: git would have gone on"
+
+
+@check("live", "main held by a rebase, a bisect or an am, in a folder that is gone, or in two places at once is not moved")
+def update_held():
+    def ahead(p, *steps):
+        """main has commits that origin has too, so that only the operation can stop the update."""
+        for n in steps:
+            commit(p / "r", n)
+        git(p / "r", "push", "-q", "origin", "main")
+
+    for name, word in {"rebase": "rebase", "bisect": "bisect", "am": "am", "update-refs": "checked out", "gone": "missing", "twice": "two"}.items():
+        p = cloned(f"held_{name}")
+        r = p / "r"
+        ahead(p, "1", "2")
+        if name == "rebase":
+            git(r, "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False)
+        elif name == "bisect":
+            git(r, "bisect", "start", "HEAD", "HEAD~2")
+        elif name == "am":
+            write(p / "patch", "From 0 Mon Sep 17 00:00:00 2001\nFrom: t <t@t>\nDate: Thu, 1 Jan 2026 00:00:00 +0000\nSubject: x\n\n---\ndiff --git a/none b/none\n--- a/none\n+++ b/none\n@@ -1 +1 @@\n-a\n+b\n-- \n")
+            git(r, "am", p / "patch", ok=False)
+        elif name == "update-refs":
+            git(r, "switch", "-qc", "top"), commit(r, "3")
+            git(r, "rebase", "-q", "-f", "--update-refs", "--exec", "false", "HEAD~2", ok=False)
+        else:
+            git(r, "switch", "-qc", "other"), git(r, "worktree", "add", "-q", p / "m", "main")
+            if name == "gone":
+                shutil.rmtree(p / "m")
+            else:
+                git(r, "switch", "-q", "--ignore-other-worktrees", "main")
+        push(p, {"theirs": "x\n"})
+        refused(p, word)
+
+
+@check("live", "a lock that another git left behind stops the update before any file changes")
+def update_locked():
+    for lock in ("index.lock", "HEAD.lock", "refs/heads/main.lock"):
+        p = cloned(f"locked_{lock.replace('/', '_')}")
+        push(p, {"theirs": "x\n", "a.txt": "theirs\n"})
+        write(p / "r/.git" / lock, "")
+        refused(p, "lock")
+        assert (p / "r/.git" / lock).exists(), "it may belong to a git that is running"
+        (p / "r/.git" / lock).unlink()
+        same(update(p)["result"], "updated", lock)
+
+
+@check("rule", "without a local main nothing is made up, and settings that let a fetch write into local branches are not used")
+def update_odd():
+    p = cloned("odd_no_local")
+    git(p / "r", "switch", "-qc", "other"), git(p / "r", "branch", "-qD", "main")
+    push(p, {"theirs": "x\n"})
+    before = state(p, remotes=False)
+    same(update(p)["result"], "current")
+    same(differ(state(p, remotes=False), before), {})
+    p = cloned("odd_mirror")
+    git(p / "r", "switch", "-qc", "other"), commit(p / "r", "own")
+    push(p, {"theirs": "x\n"}, "other")
+    git(p / "r", "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+    refused(p, "remote.origin.fetch")
+    # Neither main nor master, and no commit at all.
+    p = place("odd_no_main")
+    repo(p / "r", "trunk")
+    same((update(p)["main"], update(p)["result"]), (None, "no-remote"))
+    q = place("odd_empty")
+    git(q, "init", "-q", "r")
+    same((update(q)["main"], update(q)["result"]), (None, "no-remote"))
+
+
+@check("live", "every repository is updated, --repo takes one, and one that fails does not stop the others")
+def update_all():
+    p = place("update_all")
+    tips = {}
+    for n in ("a", "b", "c", "d"):
+        sub = moved(cloned(f"update_all_{n}"), p / n)
+        if n != "d":
+            tips[n] = push(sub, {n: "x\n"})
+    commit(p / "c/r", "own")
+    worktree(p / "b/r", "w")
+    doc = answer(p, "update", "--repo", p / "b/r/.github/worktrees/w")
+    same([(x["repo"], x["result"]) for x in doc["repos"]], [(str(p / "b/r"), "updated")])
+    doc = answer(p, "update", code=1)
+    same({x["repo"]: x["result"] for x in doc["repos"]}, {str(p / f"{n}/r"): s for n, s in {"a": "updated", "b": "current", "c": "diverged", "d": "current"}.items()})
+    same({n: git(p / n / "r", "rev-parse", "main") for n in ("a", "b")}, {n: tips[n] for n in ("a", "b")})
+    same(answer(place("update_none"), "update"), {"repos": []})
+    answer(p, "update", "x", code=2), answer(p, "update", "--all", code=2), answer(p, "update", "--repo", lib.TMP, code=1)
+
+
+# What the owner has set
+
+
+def fake_ssh(path, log):
+    """An ssh that notes its arguments and runs the command here instead of on the host."""
+    write(path, f'#!/bin/sh\n[ "$1" = -G ] && exit 1\necho "$0 $*" >> "{log}"\nfor last; do :; done\nexec /bin/sh -c "$last"\n')
+    path.chmod(0o755)
+
+
+@check("published", "ssh may not ask for a password, unless the owner set an ssh command: that one runs as he wrote it")
+def update_ssh():
+    # git-config(1), core.sshCommand, and git(1), GIT_SSH_COMMAND and GIT_SSH: which one counts. ssh_config(5): BatchMode.
+    p = cloned("update_ssh")
+    r = p / "r"
+    log = p / "log"
+    for n in ("ssh", "his", "hers", "third"):
+        fake_ssh(p / "bin" / n, log)
+    git(r, "remote", "set-url", "origin", f"ssh://somewhere{p}/origin.git")
+    path = {"PATH": f"{p}/bin:{lib.ENV['PATH']}"}
+    for setting, env, want in (
+        (None, {}, "bin/ssh -o BatchMode=yes "),
+        (None, {"GIT_SSH": str(p / "bin/third")}, "bin/third "),
+        (f"{p}/bin/his -x", {}, "bin/his -x "),
+        (f"{p}/bin/his -x", {"GIT_SSH_COMMAND": f"{p}/bin/hers -y"}, "bin/hers -y "),
+    ):
+        if setting:
+            git(r, "config", "core.sshCommand", setting)
+        tip = push(p, {"theirs": f"{want}\n"})
+        same(update(p, env={**path, **env})["result"], "updated", want)
+        same(git(r, "rev-parse", "main"), tip)
+        line = log.read_text().splitlines()[-1]
+        assert want in line and ("BatchMode" in line) == ("BatchMode" in want), line
+
+
+@check("live", "a filter that writes files, like git lfs, works in an update as it does in plain git")
+def update_filter():
+    p = cloned("update_filter")
+    r = p / "r"
+    # The settings of git lfs, with sed in its place.
+    for k, v in {"clean": "sed s/real/pointer/", "smudge": "sed s/pointer/real/", "required": "true"}.items():
+        git(r, "config", f"filter.lfs.{k}", v)
+    q = moved(p, place("update_filter_twin"))
+    push(p, {".gitattributes": "*.bin filter=lfs\n", "x.bin": "pointer\n"})
+    same(update(p)["result"], "updated")
+    git(q / "r", "remote", "set-url", "origin", p / "origin.git"), git(q / "r", "pull", "-q", "--ff-only")
+    same((r / "x.bin").read_text(), "real\n")
+    same(files(r), files(q / "r"))
+    same(git(r, "status", "--porcelain"), "")
+
+
+def alive(pid):
+    return subprocess.run(["/bin/ps", "-p", str(pid)], capture_output=True).returncode == 0
+
+
+@check("rule", "a remote that hangs is given up after 30 seconds, one that a person stops at once, and nothing stays running")
+def update_hangs():
+    p = place("update_hangs")
+    slow, quick = moved(cloned("hangs_slow"), p / "slow"), moved(cloned("hangs_quick"), p / "quick")
+    push(quick, {"theirs": "x\n"})
+    # The shell waits for a child of its own, so stopping git alone would leave two programs behind.
+    write(p / "ssh", f'#!/bin/sh\n[ "$1" = -G ] && exit 1\n/bin/sleep 300 &\necho $$ $! > "{p}/pids.new"\nmv "{p}/pids.new" "{p}/pids"\nwait\n')
+    (p / "ssh").chmod(0o755)
+    git(slow / "r", "remote", "set-url", "origin", "ssh://nowhere.invalid/x"), git(slow / "r", "config", "core.sshCommand", p / "ssh")
+    before = state(slow)
+    pids = lambda: [int(x) for x in (p / "pids").read_text().split()]
+    try:
+        start = time.time()
+        doc = answer(p, "update", code=1)
+        took = time.time() - start
+        got = {x["repo"]: x for x in doc["repos"]}
+        same((got[str(quick / "r")]["result"], got[str(slow / "r")]["result"]), ("updated", "unreachable"))
+        assert "30 seconds" in got[str(slow / "r")]["detail"], got
+        assert 29 < took < 60, took
+        same([alive(x) for x in pids()], [False, False])
+        same(differ(state(slow), before), {})
+        (p / "pids").unlink()
+        w = subprocess.Popen([lib.WTT, "update", "--repo", slow / "r"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        while not (p / "pids").exists():
+            assert w.poll() is None and time.time() - start < 120
+            time.sleep(0.1)
+        w.send_signal(signal.SIGINT)
+        w.communicate(timeout=20)
+        same(w.returncode, 1)
+        same([alive(x) for x in pids()], [False, False])
+    finally:
+        for x in pids() if (p / "pids").exists() else []:
+            if alive(x):
+                os.kill(x, signal.SIGKILL)
+
+
+@check("rule", "the text of update names each repository and what happened, amber for what blocks, red only for an error")
+def update_text():
+    p = place("update_text")
+    a, b, c = (moved(cloned(f"update_text_{n}"), p / n) for n in "abc")
+    push(a, {"theirs": "x\n"}), push(b, {"a.txt": "theirs\n"}), write(b / "r/a.txt", "mine\n"), shutil.rmtree(c / "origin.git")
+    lines = lib.cells(on_terminal(p, "update"))
+    widths = {len(l) for l in lines[:-1]}
+    assert len(widths) == 1 and max(widths) <= 100, widths
+    colour = lambda word: {c[1] for l in lines for i in range(len(l)) if "".join(x[0] or "\0" for x in l[i : i + len(word)]) == word for c in l[i : i + len(word)]}
+    same((colour("updated"), colour("blocked"), colour("unreachable")), ({None}, {(251, 183, 41)}, {(255, 92, 92)}))
+    out = wtt(p, "update")
+    same(out.returncode, 1)
+    text = out.stdout.decode()
+    assert b"\x1b" not in out.stdout + out.stderr and all(str(p / n / "r") in text for n in "abc") and "a.txt" in text, text

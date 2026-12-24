@@ -728,6 +728,7 @@ def killed(world, what):
     before = r.everything()
     trashed = lambda: world.wtt("remove", w, "--force")["removed"]["id"]
     step = lambda: ("remove", w, "--force") if what == "remove" else ("restore", trashed())
+    again = lambda: ids[0] if ids else command[1] if what == "restore" else trashed()
     usual = attempt(world, lib.LIMIT, *step())
     rng = random.Random(lib.OPTIONS.seed)
     for i in range(10):
@@ -735,7 +736,8 @@ def killed(world, what):
             world.wtt("restore", t["id"])
         same(r.everything(), before, f"{what} {i}: the start")
         delay = usual * rng.uniform(0.02, 1.1)
-        attempt(world, delay, *step())
+        command = step()
+        attempt(world, delay, *command)
         r.git("worktree", "prune")
         r.git("gc", "-q", "--prune=now")
         where = f"{what} {i}, killed after {delay:.3f} of {usual:.3f} s"
@@ -745,10 +747,8 @@ def killed(world, what):
             now = r.state(w)
             for part in ("files", "index", "head", "operation"):
                 same(now[part], before[str(w)][part], f"{where}: {part} in place")
-            # What a dead step left open, the next removal and restore must close.
-            if r.everything() != before:
-                ids = [trashed()]
-        if ids:
-            same(len(ids), 1, f"{where}: one entry in the trash")
-            world.wtt("restore", ids[0])
+        # What a dead step left open, the same command run again must close.
+        if ids or r.everything() != before:
+            true(len(ids) < 2, f"{where}: one entry in the trash", ids)
+            world.wtt("restore", again())
         same(r.everything(), before, f"{where}: afterwards")

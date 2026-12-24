@@ -4,12 +4,14 @@ Somebody else really pushes to a bare repository that both twins call origin. Th
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import signal
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import lib
@@ -697,9 +699,10 @@ def land_killed():
     points = [(i + 1, when) for i, c in enumerate(calls) if re.search(CHANGING, c) for when in ("before", "after")] + [(len(calls), "after")]
     for word in ("fetch", "merge-tree --write-tree --name-only", "commit-tree", "merge --ff-only", "worktree lock", "update-ref -d"):
         assert any(word in calls[at - 1] for at, _ in points), f"{word} is not among {calls}"
-    for i, (at, when) in enumerate(points):
-        shutil.rmtree(p)
-        p = moved(base, place(f"land_killed_{i + 1}"))
+
+    def one(point):
+        at, when = point
+        p = moved(base, place(f"land_killed_{at}_{when}"))
         cut = Cut(p)
         cut.env |= DATES
         what = f"killed {when} {calls[at - 1]!r}"
@@ -709,3 +712,315 @@ def land_killed():
         answer(p, "trash", "--purge", "--days", "0")
         assert purged(t), what
         same(differ(state(p), want), {}, what)
+        shutil.rmtree(p)
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(one, points))
+
+
+def refused_land(p, *words, name="w", **kw):
+    """land refuses, says these words, and nothing but origin's refs is another than before."""
+    before = state(p, remotes=False)
+    doc = land(p, name, 1, **kw)
+    assert all(x in doc["error"] for x in words) and "commit" not in doc, doc
+    unchanged(p, before, words)
+    return doc
+
+
+@check("live", "a file of ours in the main checkout that the landing would write stops it, and nothing has moved or changed")
+def land_in_the_way():
+    cases = {
+        "untracked": ("new", "new"), "ignored": (".env", ".env"), "ignored folder": ("logs/run.txt", "logs"), "ignored file": ("logs", "logs/run.txt"),
+        "edited": ("a.txt", "a.txt"), "staged": ("a.txt", "a.txt"), "autostash": ("a.txt", "a.txt"),
+    }
+    for name, (mine, theirs) in cases.items():
+        p = cloned(f"land_way_{name.replace(' ', '_')}")
+        r = p / "r"
+        commit(worktree(r, "w"), theirs, "theirs\n")
+        write(r / mine, "MINE\n")
+        if name == "staged":
+            git(r, "add", mine)
+        if name == "autostash":
+            git(r, "config", "merge.autoStash", "true")
+        if name == "untracked":  # not even as far as origin
+            push(p, {"theirs": "x\n"})
+        refused_land(p, "blocked", min(mine, theirs, key=len))
+        same((r / mine).read_text(), "MINE\n", name)
+        if name == "ignored":  # why this is not left to git merge --no-ff
+            git(r, "merge", "-q", "--no-ff", "--no-edit", "--no-overwrite-ignore", "w")
+            same((r / mine).read_text(), "theirs\n")
+    # What is only beside it stays as it is, staged too, where git merge --no-ff would refuse.
+    p = cloned("land_beside")
+    r = p / "r"
+    commit(worktree(r, "w"), "logs/new"), write(r / "b.txt", "staged\n"), git(r, "add", "b.txt"), write(r / "b.txt", "edited\n"), write(r / "logs/mine"), write(r / "loose")
+    land(p)
+    same(git(r, "status", "--porcelain"), "MM b.txt\n?? loose")
+    same((git(r, "show", ":b.txt"), (r / "b.txt").read_text(), (r / "logs/mine").exists()), ("staged", "edited\n", True))
+
+
+@check("live", "a conflict is named before anything is touched: every file, index and ref is the same, also when origin is ahead")
+def land_conflict():
+    p = cloned("land_conflict")
+    r = p / "r"
+    w = worktree(r, "w")
+    commit(w, "a.txt", "mine\n"), commit(w, "ü b", "mine\n"), commit(w, "fine")
+    commit(r, "a.txt", "theirs\n"), commit(r, "ü b", "theirs\n")
+    write(r / "b.txt", "edited\n"), write(r / ".env"), write(r / "loose")
+    git(r, "push", "-q", "origin", "main"), git(r, "fetch", "-q", "origin")
+    held = lambda: {k: v for k, v in snapshot(p).items() if "/objects" not in str(k) and os.path.isfile(k)}
+    before = held()
+    doc = land(p, code=1)
+    assert "conflict" in doc["error"] and "a.txt" in doc["error"] and "ü b" in doc["error"] and "fine" not in doc["error"], doc
+    after = held()
+    same({k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}, set())
+    assert lib.run(["git", "merge", "--no-ff", "--no-edit", "w"], twin_of(p) / "r").returncode, "git finds a conflict too"
+    # The other side of it is only on origin.
+    p = cloned("land_conflict_origin")
+    commit(worktree(p / "r", "w"), "a.txt", "mine\n"), push(p, {"a.txt": "theirs\n"})
+    refused_land(p, "conflict", "a.txt")
+
+
+@check("live", "main in another worktree or checked out nowhere lands as plain git does it, and one that a rebase holds does not move")
+def land_main_elsewhere():
+    for at in ("linked", "nowhere"):
+        p = cloned(f"land_{at}")
+        r = p / "r"
+        git(r, "switch", "-qc", "other"), commit(r, "other")
+        if at == "linked":
+            git(r, "worktree", "add", "-q", ".github/worktrees/m", "main")
+        else:  # the oldest protocol lets a fetch ask for less
+            git(r, "config", "protocol.version", "0")
+        commit(worktree(r, "w", start="main"), "new")
+        q = twin_of(p)
+        push(p, {"theirs": "x\n"}), share_origin(p, q)
+        m = q / "r/.github/worktrees/m"
+        at == "linked" or git(q / "r", "worktree", "add", "-q", m, "main")
+        want = plain_land(q, at=m)
+        at == "linked" or git(q / "r", "worktree", "remove", m)
+        same(land(p)["commit"], want, at)
+        answer(p, "trash", "--purge", "--days", "0")
+        same(differ(state(p), state(q)), {}, at)
+    p = cloned("land_main_in_rebase")
+    commit(p / "r", "1"), commit(p / "r", "2"), git(p / "r", "push", "-q", "origin", "main")
+    commit(worktree(p / "r", "w"), "new")
+    git(p / "r", "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False)
+    refused_land(p, "rebase")
+    p = cloned("land_main_in_update_refs")
+    r = p / "r"
+    commit(r, "1"), git(r, "push", "-q", "origin", "main"), commit(worktree(r, "w"), "new")
+    git(r, "switch", "-qc", "top"), commit(r, "2"), git(r, "rebase", "-q", "-f", "--update-refs", "--exec", "false", "HEAD~2", ok=False)
+    refused_land(p, "blocked")
+    p = cloned("land_main_locked")
+    commit(worktree(p / "r", "w"), "new"), write(p / "r/.git/index.lock", "")
+    refused_land(p, "lock")
+    (p / "r/.git/index.lock").unlink(), land(p)
+
+
+@check("live", "whatever blocks the removal, but commits, stops the landing first: the blockers of wtt list, and nothing changed")
+def land_blocked():
+    p = cloned("land_blocked")
+    r = p / "r"
+    names = "changed untracked ignored hidden operation locked nested busy".split()
+    ws = {n: worktree(r, n) for n in names}
+    for n, w in ws.items():
+        commit(w, n)
+    write(ws["changed"] / "a.txt", "edit\n"), write(ws["untracked"] / "u"), write(ws["ignored"] / ".env")
+    git(ws["hidden"], "update-index", "--skip-worktree", "a.txt"), write(ws["hidden"] / "a.txt", "edit\n")
+    git(ws["operation"], "bisect", "start", "HEAD", "HEAD~"), git(r, "worktree", "lock", ws["locked"])
+    worktree(r, "inner", at=ws["nested"] / "logs/inner")
+    push(p, {"theirs": "x\n"})
+    with started() as start:
+        pid = start(":", ws["busy"])
+        seen = listed(p)
+        for n in names:
+            doc = refused_land(p, n, name=n)
+            same(doc["blockers"], [b for b in seen[str(ws[n])]["blockers"] if b["kind"] != "commits"], n)
+            assert n in kinds(doc) and "--force" not in doc["error"], doc
+        assert str(pid) in land(p, "busy", 1)["error"]
+        text = wtt(p, "land", "untracked")
+        same((text.returncode, text.stdout), (1, b""))
+        assert "untracked" in text.stderr.decode() and "--force" not in text.stderr.decode(), text.stderr
+
+
+@check("live", "a program that comes in after the merge keeps the worktree: exit 1 with the commit and the blocker, and a second run ends it")
+def land_program_comes():
+    p = cloned("land_program_comes")
+    r = p / "r"
+    w = worktree(r, "w")
+    commit(w, "deep/x")
+    want = whole(r, w)
+    write(p / "bin/lsof", f"""#!/bin/sh
+/usr/sbin/lsof "$@"; code=$?
+if [ -e '{r}/.git/worktrees/w/locked' ] && [ ! -e '{p}/pid' ]; then
+  cd '{w}/deep' && (/bin/sleep 300 > /dev/null 2>&1 < /dev/null & echo $! > '{p}/pid')
+fi
+exit $code
+"""), (p / "bin/lsof").chmod(0o755)
+    try:
+        doc = land(p, code=1, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
+        same((set(doc), doc["commit"]), ({"error", "commit", "blockers"}, git(r, "rev-parse", "main")))
+        same(kinds(doc), {"busy": [f"sleep {int((p / 'pid').read_text())}"]})
+        assert "landed" in doc["error"], doc
+        want["refs"] = git(r, "for-each-ref", "--format=%(refname) %(objectname)")
+        back(want, r, w)
+        doc = land(p, code=1)
+        same((set(doc), set(kinds(doc))), ({"error", "blockers"}, {"busy"}))
+    finally:
+        if (p / "pid").exists():
+            os.kill(int((p / "pid").read_text()), signal.SIGKILL)
+    time.sleep(0.2)
+    same((land(p)["commit"], len(merges(r)), trash(p)[0]["path"]), (None, 1, str(w)))
+
+
+@check("live", "without a remote, without an answer from origin and ahead of it a branch lands, and with a diverged main it does not")
+def land_origins():
+    for name in ("no-remote", "unreachable", "ahead", "diverged"):
+        p = cloned(f"land_{name}")
+        r = p / "r"
+        commit(worktree(r, "w"), "new")
+        if name in ("ahead", "diverged"):
+            commit(r, "own")
+        if name in ("unreachable", "diverged"):
+            push(p, {"theirs": "x\n"})
+        if name == "unreachable":
+            git(r, "fetch", "-q", "origin"), shutil.move(p / "origin.git", p / "away")
+        if name == "no-remote":
+            git(r, "remote", "remove", "origin")
+        if name == "diverged":
+            refused_land(p, "diverged")
+            shutil.move(p / "origin.git", p / "away")
+            refused_land(p, "diverged")
+            continue
+        q = twin_of(p)
+        if name == "unreachable":  # the last known main of origin counts
+            git(q / "r", "merge", "-q", "--ff-only", "origin/main")
+        out = wtt(p, "land", "w", "--json", env=DATES)
+        same(out.returncode, 0, out)
+        same(b"last known main" in out.stderr, name == "unreachable", out.stderr)
+        same(json.loads(out.stdout)["commit"], plain_land(q), name)
+
+
+@check("rule", "a merged one is only removed, also when it was merged on origin, and squashed, new, detached, unknown and main are refused with the reason")
+def land_states():
+    p = cloned("land_states")
+    r = p / "r"
+    ws = {n: worktree(r, n) for n in ("here", "there", "squashed", "new")}
+    for n in ("here", "there", "squashed"):
+        commit(ws[n], n)
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "here"), git(r, "merge", "-q", "--squash", "squashed"), git(r, "commit", "-qm", "squash")
+    git(r, "push", "-q", "origin", "main", "there")
+    other = p / "other"
+    git(p, "clone", "-q", p / "origin.git", other), git(other, "merge", "-q", "--no-ff", "--no-edit", "origin/there"), git(other, "push", "-q", "origin", "main")
+    worktree(r, "detached", "--detach")
+    commit(r / ".github/worktrees/detached", "lone")
+    for n, word in {"squashed": "without a merge", "new": "no commit", "detached": "no branch", "r": "main"}.items():
+        refused_land(p, word, name=n)
+    same(kinds(land(p, "r", 1))["main"], ["main"])
+    same(land(p, "here")["commit"], None)
+    same(git(r, "rev-parse", "main"), git(other, "rev-parse", "HEAD"), "main is brought up to date")
+    same(land(p, "there")["commit"], None)
+    same(git(r, "rev-parse", "main"), git(other, "rev-parse", "HEAD"), "and nothing is merged again")
+    same({t["path"] for t in trash(p)}, {str(ws["here"]), str(ws["there"])})
+    assert "in the trash already" in land(p, "here", 1)["error"]
+    # main is checked out in a linked worktree, and no main at all
+    git(r, "switch", "-qc", "side")
+    assert "main" in kinds(refused_land(p, name=worktree(r, "m", "-q", start="main")))
+    p = place("land_unknown")
+    repo(p / "r", "trunk"), commit(worktree(p / "r", "w"), "x")
+    assert "which branch is main" in land(p, code=1)["error"]
+    for args in (["land"], ["land", "a", "b"], ["land", "w", "--force"]):
+        answer(p, *args, code=2)
+    same(land(p, "nothing", 1)["matches"], [])
+
+
+@check("live", "a branch behind main, a rename against an edit, main merged into the branch, and odd names give the commit of plain git")
+def land_shapes():
+    def behind(r, w):
+        commit(w, "new"), commit(r, "later")
+
+    def rename(r, w):
+        git(w, "mv", "a.txt", "sub-a.txt"), git(w, "commit", "-qm", "rename"), commit(r, "a.txt", lib.LINES.replace("line 9\n", "line 9 edited\n"))
+
+    def edit(r, w):
+        commit(w, "a.txt", lib.LINES.replace("line 9\n", "line 9 edited\n")), git(r, "mv", "a.txt", "z.txt"), git(r, "commit", "-qm", "rename")
+
+    def main_in_branch(r, w):
+        commit(w, "new"), commit(r, "later"), git(w, "merge", "-q", "--no-edit", "main"), commit(w, "more"), commit(r, "last")
+
+    def deletes(r, w):
+        git(w, "rm", "-q", "a.txt"), git(w, "commit", "-qm", "gone"), commit(w, "a.txt/now-a-folder")
+
+    def empty(r, w):
+        git(w, "commit", "-q", "--allow-empty", "-m", "nothing")
+
+    for f in (behind, rename, edit, main_in_branch, deletes, empty):
+        branch = "it's/ü" if f is behind else "w"
+        p = cloned(f"land_shape_{f.__name__}")
+        f(p / "r", worktree(p / "r", "w", "-b", branch))
+        q = twin_of(p)
+        same(land(p)["commit"], plain_land(q, branch), f.__name__)
+        answer(p, "trash", "--purge", "--days", "0")
+        same(differ(state(p), state(q)), {}, f.__name__)
+
+
+@check("live", "the owner's merge drivers, attributes and rename settings decide a landing as they do in git merge, wherever main is")
+def land_settings():
+    append = lambda d, text, name="list": commit(d, name, "one\ntwo\n" + text, f"add {text}")
+    for name in ("driver", "origin brings the attributes", "another branch is checked out", "renames off"):
+        p = cloned(f"land_set_{name.replace(' ', '_')}")
+        r = p / "r"
+        append(r, ""), git(r, "push", "-q", "origin", "main")
+        if name == "driver":
+            commit(r, ".gitattributes", "list merge=mine\n")
+            write(p / "driver", '#!/bin/sh\ncat "$1" "$2" > "$1.x" && mv "$1.x" "$1"\n'), (p / "driver").chmod(0o755)
+            git(r, "config", "merge.mine.driver", f"{p}/driver %A %B")
+        if name == "another branch is checked out":
+            git(r, "branch", "bare"), commit(r, ".gitattributes", "list merge=union\n")
+        w = worktree(r, "w")
+        if name == "renames off":
+            git(r, "config", "merge.renames", "false")
+            git(w, "mv", "a.txt", "z.txt"), git(w, "commit", "-qm", "rename"), commit(r, "a.txt", lib.LINES + "more\n")
+            assert lib.run(["git", "merge", "--no-edit", "w"], twin_of(p) / "r").returncode, "git finds a conflict"
+            refused_land(p, "conflict")
+            continue
+        append(w, "mine\n")
+        q = p
+        if name == "origin brings the attributes":
+            q = twin_of(p)
+            push(p, {".gitattributes": "list merge=union\n", "list": "one\ntwo\ntheirs\n"}), share_origin(p, q)
+        else:
+            append(r, "theirs\n")
+            q = twin_of(p)
+        if name == "another branch is checked out":
+            git(r, "switch", "-q", "bare")
+        same(land(p)["commit"], plain_land(q), name)
+        assert {"mine", "theirs"} <= set(git(r, "show", "main:list").split()), name
+
+
+
+
+@check("live", "killed while git still writes the files, a landing says what is in the way until that git ends, and then it goes on")
+def land_killed_writing():
+    p = cloned("land_killed_writing")
+    r = p / "r"
+    w = worktree(r, "w")
+    commit(w, "a-new"), commit(w, "slow"), commit(w, "z-new")
+    want = files(w)
+    git(r, "config", "filter.slow.smudge", f"touch '{p}/reached'; while [ ! -e '{p}/go' ]; do sleep 0.1; done; cat")
+    write(r / ".git/info/attributes", "slow filter=slow\n")
+    x = subprocess.Popen([lib.WTT, "land", "w"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        end = time.time() + 60
+        while not (p / "reached").exists():
+            assert x.poll() is None and time.time() < end
+            time.sleep(0.05)
+        x.kill(), x.wait()
+        assert "lock" in land(p, code=1)["error"]
+        same(files(w), want)
+    finally:
+        write(p / "go")
+    while (r / ".git/index.lock").exists() or not merges(r):
+        assert time.time() < end + 60
+        time.sleep(0.05)
+    time.sleep(0.2)
+    same((land(p)["commit"], len(merges(r)), git(r, "status", "--porcelain")), (None, 1, ""))

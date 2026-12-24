@@ -302,11 +302,19 @@ fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
         Some(old) if at == Path::new(&note.path) => old.clone(),
         _ => pointers(admin, at),
     };
-    for (file, text) in [(at.join(".git"), dot), (admin.join("gitdir"), gitdir)] {
-        // The first one is a file of the worktree, whose time must not change for nothing.
-        if fs::read(&file).ok().as_deref() != Some(text.as_bytes()) {
-            put(admin, &file, text.as_bytes())?;
+    let differs = |file: &Path, text: &str| fs::read(file).ok().as_deref() != Some(text.as_bytes());
+    let (file, back) = (at.join(".git"), admin.join("gitdir"));
+    if differs(&file, &dot) {
+        // This one is in the worktree, and its times and those of the folder come back too.
+        let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified());
+        let times = [at, &file].map(|p| (p, time(p)));
+        put(admin, &file, dot.as_bytes())?;
+        for (p, time) in times {
+            let _ = time.and_then(|t| File::open(p)?.set_modified(t));
         }
+    }
+    if differs(&back, &gitdir) {
+        put(admin, &back, gitdir.as_bytes())?;
     }
     Ok(())
 }

@@ -76,6 +76,8 @@ pub struct Tree {
     pub path: PathBuf,
     pub name: String,
     pub branch: Option<String>,
+    /// git shows no branch now, a rebase or a bisect that is under way began on this one.
+    pub branch_from_operation: bool,
     pub head: Option<String>,
     pub main_checkout: bool,
     /// The worktree's own git folder. None when the folder is gone or holds something else.
@@ -133,6 +135,48 @@ pub fn text(b: &[u8]) -> String {
 /// The path on a line of its own. A name may end in a newline too, so only one is cut.
 fn path(b: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(b.strip_suffix(b"\n").unwrap_or(b).to_vec()))
+}
+
+/// A folder for what git must write to answer a question. It goes away with the value.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Option<Temp> {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let t = Temp(env::temp_dir().join(format!("wtt-{}-{n}", std::process::id())));
+        fs::create_dir(&t.0).ok().map(|_| t)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The tree that merging `branch` into `main` gives, or None on a conflict or an error. The new objects go to a
+/// temporary folder, so the repository is only read.
+pub fn merged_tree(repo: &Repo, base: Option<&str>, main: &str, branch: &str) -> Option<String> {
+    let temp = Temp::new()?;
+    // Git reads this variable as a list, and quotes keep a colon in the path from ending an entry.
+    let objects = repo.common.join("objects").to_str()?.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut args = vec!["merge-tree".to_string(), "--write-tree".into(), "--no-messages".into()];
+    args.extend(base.map(|b| format!("--merge-base={b}")));
+    args.extend([main.to_string(), branch.to_string()]);
+    let mut c = git(&repo.dir, &args);
+    c.env("GIT_OBJECT_DIRECTORY", &temp.0).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", format!("\"{objects}\""));
+    // A merge driver from the settings can answer "keep main" and hide missing work. One that fails is a conflict.
+    // The names go in through variables, because in `-c name=value` a name cannot hold an equals sign.
+    let list = &["config", "-z", "--name-only", "--get-regexp", r"^merge\..*\.driver$"];
+    let drivers = read(&mut git(&repo.dir, list)).unwrap_or_default();
+    let off = drivers.split(|b| *b == 0).filter(|d| !d.is_empty()).map(|d| (text(d), "false"));
+    let off: Vec<_> = off.chain([("merge.renormalize".to_string(), "false")]).collect();
+    c.env("GIT_CONFIG_COUNT", off.len().to_string());
+    for (i, (key, value)) in off.iter().enumerate() {
+        c.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+    line(&mut c)
 }
 
 /// The results of `f` in the order of `items`, WTT_JOBS at a time.
@@ -269,9 +313,11 @@ fn tree(repo: &Repo, main_checkout: bool, entry: &[&[u8]]) -> Option<Tree> {
     let own = path.strip_prefix(repo.path.join(".github/worktrees")).ok().filter(|_| !main_checkout);
     let name = own.map(Path::as_os_str).or(path.file_name()).unwrap_or(path.as_os_str());
     let branch = get("branch").map(|b| text(b.strip_prefix(b"refs/heads/").unwrap_or(b)));
+    let paused = if branch.is_none() { admin.as_ref().and_then(|a| operation_branch(a)) } else { None };
     Some(Tree {
         name: text(name.as_bytes()),
-        branch: branch.or_else(|| operation_branch(admin.as_ref()?)),
+        branch_from_operation: paused.is_some(),
+        branch: branch.or(paused),
         head: get("HEAD").map(text).filter(|h| h.bytes().any(|b| b != b'0')),
         main_checkout,
         admin,

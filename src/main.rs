@@ -309,14 +309,11 @@ fn short(path: &str) -> String {
 fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
     let (path, name) = (fs::canonicalize(word).ok(), word.to_string_lossy());
     let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let is = |r: &Repo, t: &Tree| {
-        t.name == name
-            || t.branch.as_deref() == Some(&name)
-            || format!("{}/{}", r.name(), t.name) == name
-            || t.path == word
-            || path.as_ref() == Some(&t.path)
-    };
-    trees.filter(|(r, t)| is(r, t)).collect()
+    trees.filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect()
+}
+
+fn named(repo: &Repo, tree: &Tree, name: &str) -> bool {
+    tree.name == name || tree.branch.as_deref() == Some(name) || format!("{}/{}", repo.name(), tree.name) == name
 }
 
 /// The one that was found, or a failure that lists what matched.
@@ -334,7 +331,8 @@ fn only<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &
 
 fn go(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
-    let mut found = exact(&repos, word);
+    let all = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+    let mut found: Vec<_> = all.filter(|(r, t)| named(r, t, &word.to_string_lossy())).collect();
     // A part finds linked worktrees first: the name of a main checkout is also in REPO/NAME of all of its worktrees.
     let part = word.to_string_lossy().to_lowercase();
     for main_checkout in [false, true] {

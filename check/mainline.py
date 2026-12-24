@@ -1096,3 +1096,23 @@ def land_cherry_picked():
     worktree(r, "fresh", start="w")
     refused_land(p, "no commit", name="fresh")
     same((land(p)["commit"], len(merges(r)), len(trash(p))), (None, 1, 1))
+
+
+@check("rule", "the text of land shows the commit, where the worktree is, and how far main is ahead of origin, in the colours of the look")
+def land_text():
+    p = cloned("land_text")
+    r = p / "r"
+    for n in ("one", "two", "three"):
+        commit(worktree(r, n), n)
+    lines = lib.cells(on_terminal(p, "land", "one", env={"PH_PANE": "x"}))
+    text = ["".join(c[0] for c in l) for l in lines]
+    neon = " ".join("".join(c[0] for c in l if c[1] == (184, 44, 255)) for l in lines)
+    assert git(r, "rev-parse", "main")[:10] in neon and trash(p)[0]["id"] in neon, text
+    assert len({len(l) for l in lines}) == 1 and "2 commits ahead of origin" in text[-1] and "nothing is pushed" in text[-1], text
+    out = wtt(p, "land", "two")
+    same((out.returncode, out.stderr), (0, b""))
+    text = out.stdout.decode()
+    assert b"\x1b" not in out.stdout and "4 commits ahead of origin" in text and git(r, "rev-parse", "main")[:10] in text, text
+    git(r, "remote", "remove", "origin")
+    text = wtt(p, "land", "three").stdout.decode()
+    assert "nothing is pushed" in text and "ahead" not in text, text

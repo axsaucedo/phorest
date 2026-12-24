@@ -25,6 +25,8 @@ pub struct Repo {
     pub trash: Vec<Tree>,
     refs: OnceLock<Refs>,
     commits: OnceLock<HashMap<String, Commit>>,
+    /// The settings that name a merge driver.
+    drivers: OnceLock<Vec<u8>>,
 }
 
 /// What git says about one commit. It cannot change while the tips of main stay the same.
@@ -275,7 +277,7 @@ pub fn merged_tree(repo: &Repo, base: Option<&str>, main: &str, branch: &str) ->
     // A merge driver from the settings can answer "keep main" and hide missing work. One that fails is a conflict.
     // The names go in through variables, because in `-c name=value` a name cannot hold an equals sign.
     let list = &["config", "-z", "--name-only", "--get-regexp", r"^merge\..*\.driver$"];
-    let drivers = read(&mut git(&repo.dir, list)).unwrap_or_default();
+    let drivers = repo.drivers.get_or_init(|| read(&mut git(&repo.dir, list)).unwrap_or_default());
     let off = drivers.split(|b| *b == 0).filter(|d| !d.is_empty()).map(|d| (text(d), "false"));
     let off: Vec<_> = off.chain([("merge.renormalize".to_string(), "false")]).collect();
     c.env("GIT_CONFIG_COUNT", off.len().to_string());
@@ -383,8 +385,9 @@ pub fn open(common: &Path) -> Result<Repo, String> {
         .find_map(|d| read(&mut git(&d, &["worktree", "list", "--porcelain", "-z"])).map(|l| (d, l)))
         .ok_or_else(|| format!("{}: git cannot read this repository", path_.display()))?;
 
-    let (refs, commits) = (OnceLock::new(), OnceLock::new());
-    let mut repo = Repo { path: path_.into(), common: common.into(), dir, trees: vec![], trash: vec![], refs, commits };
+    let (refs, commits, drivers) = (OnceLock::new(), OnceLock::new(), OnceLock::new());
+    let mut repo =
+        Repo { path: path_.into(), common: common.into(), dir, trees: vec![], trash: vec![], refs, commits, drivers };
     let fields: Vec<&[u8]> = list.split(|b| *b == 0).collect();
     // An empty field ends an entry. The first entry is the main checkout.
     for (i, entry) in fields.split(|f| f.is_empty()).filter(|e| !e.is_empty()).enumerate() {

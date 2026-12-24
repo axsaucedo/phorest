@@ -976,3 +976,46 @@ def list_text():
     sized = wtt(p, "list", "--size").stdout.decode()
     assert "K" in sized.split("b-aa")[1].split("\n")[0], sized
     assert wtt(place("list_text_none"), "list").stdout.strip()
+
+
+# Go
+
+
+@check("rule", "go prints the path of an exact name or branch, else of the one that holds the part in any case")
+def go():
+    p = place("go")
+    r, s = repo(p / "shop"), repo(p / "store")
+    login = worktree(r, "login", "-b", "feat/sign-in")
+    log = worktree(r, "log")
+    cart, cart2 = worktree(r, "cart"), worktree(s, "cart")
+    odd = worktree(s, "Ünï x", "-b", "odd")
+    det = worktree(s, "loose", "--detach")
+    for part, want in {"log": log, "login": login, "feat/sign-in": login, "SIGN": login, "shop/cart": cart, "store/cart": cart2, "E/CART": cart2,
+                       "ünï": odd, "oos": det, "shop": r, str(login): login, "store/.github/worktrees/cart": cart2}.items():
+        same(answer(p, "go", part), {"path": str(want)}, part)
+        out = wtt(p, "go", part)
+        same((out.returncode, out.stdout.decode()), (0, f"{want}\n"), part)
+    same(answer(p, "go", ".", cwd=cart), {"path": str(cart)})
+    for part, want in {"cart": [cart, cart2], "lo": [login, log, det], "nowhere": [], "logi/": []}.items():
+        doc = answer(p, "go", part, code=1)
+        same((set(doc), set(doc["matches"])), ({"error", "matches"}, set(map(str, want))), part)
+        out = wtt(p, "go", part)
+        same((out.returncode, out.stdout), (1, b""), part)
+        assert all(str(w) in out.stderr.decode() for w in want)
+    shutil.rmtree(log)
+    same(set(answer(p, "go", "log", code=1)), {"error", "matches"}, "nobody can enter a folder that is gone")
+    for args in (["go"], ["go", "a", "b"], ["go", "a", "--all"]):
+        answer(p, *args, code=2)
+
+
+@check("live", "go still knows the branch of a stopped rebase, and takes a name that begins with a dash")
+def go_odd():
+    p = place("go_odd")
+    r = repo(p / "r")
+    w, dash = worktree(r, "w", "-b", "topic"), worktree(r, "x", "-b", "y", at=p / "-x")
+    commit(w, "1"), commit(w, "2")
+    git(w, "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False)
+    same(git(w, "branch", "--show-current"), "")
+    same(answer(p, "go", "topic"), {"path": str(w)})
+    same(wtt(p, "go", "-x").stdout.decode(), f"{dash}\n")
+    same(wtt(p, "go", "--", "-x").stdout.decode(), f"{dash}\n")

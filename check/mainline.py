@@ -1075,3 +1075,24 @@ def land_hooks():
             (p / "ran").unlink()
             answer(p, "restore", trash(p)[0]["id"])
             named(p)  # nothing is merged now, so no hook was passed over
+
+
+@check("live", "a branch whose commits all came by cherry-pick is known as landed after a kill, and one that is new with its name is not")
+def land_cherry_picked():
+    p = cloned("land_cherry_picked")
+    r = p / "r"
+    git(r, "switch", "-qc", "side"), commit(r, "picked"), git(r, "switch", "-q", "main")
+    w = worktree(r, "w")
+    # Without a commit of its own in the reflog the list calls it new once main has it.
+    commit(r, "later"), git(w, "cherry-pick", "side")
+    base = twin_of(p)
+    cut = Cut(p)
+    calls = cut(p, "land", "w")
+    at = next(i for i, c in enumerate(calls) if " merge --ff-only" in c) + 1
+    p = moved(base, place("land_cherry_picked_2"))
+    r = p / "r"
+    Cut(p)(p, "land", "w", at=at, when="after")
+    same((len(merges(r)), listed(p)[str(r / ".github/worktrees/w")]["state"]), (1, "new"))
+    worktree(r, "fresh", start="w")
+    refused_land(p, "no commit", name="fresh")
+    same((land(p)["commit"], len(merges(r)), len(trash(p))), (None, 1, 1))

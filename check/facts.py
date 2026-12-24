@@ -959,10 +959,10 @@ def git_calls():
         ("fresh", "new", 5 + 3, lambda: worktree(r, "fresh")),
         ("ignored", "new", 3, lambda: write(worktree(r, "ignored") / ".env")),
         ("unmoved", "open", 3, lambda: commit(worktree(r, "unmoved"), "u")),
-        # Two trial merges and the tree of the start. The merge drivers are asked for once in a repository, and main has
-        # moved now, so the one before needs a trial merge too.
-        ("squashed", "squashed", 6 + 1 + 1, squashed),
-        ("open", "open", 4, lambda: commit(worktree(r, "open", start="HEAD~"), "o")),
+        # Two trial merges, each with a question for the merge drivers, and the tree of the start. Main has moved now, so the
+        # one before needs a trial merge too.
+        ("squashed", "squashed", 8 + 2, squashed),
+        ("open", "open", 5, lambda: commit(worktree(r, "open", start="HEAD~"), "o")),
         # Its commit is the tip of no branch.
         ("detached", "detached", 5, lambda: commit(worktree(r, "detached", "--detach"), "d")),
     ]

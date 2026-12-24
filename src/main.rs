@@ -18,12 +18,13 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
-const USAGE: [(&str, &str); 12] = [
+const USAGE: [(&str, &str); 13] = [
     ("list [--all] [--size] [--repo PATH]", "every worktree of every repository"),
     ("", "--all: the main checkouts as well"),
     ("new NAME [--repo PATH]", "a worktree and a branch NAME from an up to date main"),
     ("go PART", "the path of the one that matches"),
     ("diff WORKTREE [--patch]", "what it changed since it left main"),
+    ("land WORKTREE", "merges it into main and removes it"),
     ("remove WORKTREE [--force]", "moves it to the trash and deletes its branch"),
     ("restore ID", "puts it back as it was"),
     ("clean [--yes]", "the finished ones that nothing is in the way of; --yes removes them"),
@@ -116,6 +117,7 @@ fn command(name: &str) -> Option<(Command, &'static [&'static str], usize)> {
         "restore" => (restore, &[], 1),
         "trash" => (trash, &["--purge", "--days"], 0),
         "new" => (mainline::new, &["--repo"], 1),
+        "land" => (mainline::land, &[], 1),
         "update" => (mainline::update, &["--repo"], 0),
         "shell" => (shell, &[], 0),
         _ => return None,

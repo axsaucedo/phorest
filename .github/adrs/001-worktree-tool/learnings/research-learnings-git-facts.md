@@ -9,3 +9,7 @@
 - 2026-12-24: A merge driver in the settings can make merge-tree say that unmerged work is in main.
 - 2026-12-24: `git branch -d` deletes a branch that is in no main when it is in its own upstream.
 - 2026-12-24: merge-tree with `GIT_OBJECT_DIRECTORY` in a temporary folder writes nothing into the repository, so the plan's reason to keep it off real repositories in spike 6 no longer holds.
+- 2026-12-24: When a worktree inside the main checkout is replaced by a plain folder, `git status` there answers for the main checkout with exit 0. `rev-parse --absolute-git-dir` tells the difference.
+- 2026-12-24: `git worktree list` shows no `prunable` line for a missing worktree that is locked, nor for one replaced by another repository.
+- 2026-12-24: git on macOS changes a split accent into the composed one, so paths from git and from the file system can differ as text.
+- 2026-12-24: `origin/HEAD` stays stale after the remote changes its main branch. fetch does not update it.

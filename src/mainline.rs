@@ -550,7 +550,18 @@ fn merge(repo: &Repo, branch: &str, tip: &str) -> Result<String, String> {
     let (_, commit) = answer(&mut effect(&repo.dir, &form))?;
     let commit = commit.trim_end();
     match move_main(repo, commit) {
-        (Outcome::Updated, _) => Ok(commit.to_string()),
+        (Outcome::Updated, _) => {
+            // Asked where main is checked out, since core.hooksPath may be relative. git also knows the ones in settings.
+            let holder = repo.trees.iter().find(|t| t.branch.as_ref() == Some(&main.name));
+            let at = holder.map_or(&repo.path, |t| &t.path);
+            let has = |hook: &&str| read(&mut effect(at, &["hook", "list", hook])).is_some_and(|l| !l.is_empty());
+            let hooks: Vec<&str> = ["pre-merge-commit", "commit-msg"].into_iter().filter(has).collect();
+            if !hooks.is_empty() {
+                let text = format!("not run for this merge: the {} hook", hooks.join(" hook and the "));
+                look::line(To::Err, &span(DIM, text));
+            }
+            Ok(commit.to_string())
+        }
         (result, why) => Err(format!("main is {}: {}", word(result), why.unwrap_or_default())),
     }
 }

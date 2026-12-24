@@ -149,7 +149,8 @@ def on_terminal(place, *args, columns=100, cwd=None, env=None):
         pass
     os.close(main)
     p.wait(timeout=60)
-    return out.replace(b"\r\n", b"\n")
+    # Where the 1024th byte is a carriage return, the terminal of macOS often sends it twice. It does so for cat as well.
+    return re.sub(rb"\r+\n", b"\n", out)
 
 
 def cells(out):

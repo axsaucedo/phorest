@@ -802,3 +802,126 @@ def clean():
     got = listed(p)
     same({n: got[str(ws[n])]["state"] for n in gone}, {"merged": "merged", "squashed": "squashed", "gc": "merged", "far": "merged"}, "still finished after a restore")
     same(answer(place("clean_none"), "clean", "--yes"), {"finished": [], "kept": [], "removed": [], "purged": []})
+
+
+# Nothing lost, whatever comes after what
+
+
+KINDS = ("changed", "staged", "untracked", "ignored", "hidden", "cache", "commit")
+
+
+def sequence(seed):
+    rng = random.Random(seed)
+    p = place(f"nothing_lost-{seed}")
+    r = repo(p / "r")
+    live, held, gone, story, serial = {}, {}, [], [], iter(range(10_000))
+
+    class Model:
+        def __init__(self, name):
+            self.name, self.w = name, worktree(r, name)
+            self.kinds, self.commits, self.open, self.own, self.calm = set(), [git(self.w, "rev-parse", "HEAD")], False, False, False
+
+        def change(self, kind):
+            f = self.w / f"{self.name}-{next(serial)}"
+            if kind == "commit":
+                self.commits.append(commit(self.w, f.name))
+                self.open, self.own, self.calm = True, True, False
+                self.kinds -= {"staged"}
+                return
+            if kind == "changed":
+                write(self.w / "a.txt", f"edit {next(serial)}\n")
+            elif kind == "staged":
+                write(f), git(self.w, "add", f.name)
+            elif kind == "untracked":
+                write(f.parent / "loose" / f.name) if rng.random() < 0.5 else write(f)
+            elif kind == "ignored":
+                write(self.w / "logs" / f.name)
+            elif kind == "hidden":
+                git(self.w, "update-index", "--skip-worktree", "b.txt"), write(self.w / "b.txt", f"hidden {next(serial)}\n")
+            elif kind == "cache":
+                return write(self.w / "target" / f.name)
+            self.kinds.add(kind)
+
+        def blockers(self):
+            return {"changed" if k == "staged" else k for k in self.kinds} | ({"commits"} if self.open else set())
+
+        def seen(self):
+            self.files = files(self.w)
+
+    def verify(what):
+        same(set(listed(p)), {str(m.w) for m in live.values()}, what)
+        same({t["id"] for t in trash(p)}, set(held), what)
+        for m in live.values():
+            same(files(m.w), m.files, f"{what}: {m.name} in its place")
+        for id, m in held.items():
+            same(files(r / ".git/worktree-trash" / id), m.files, f"{what}: {m.name} in the trash")
+        all = [c for m in [*live.values(), *held.values()] for c in m.commits]
+        assert not run_git_fails(r, "rev-list", "--no-walk", *all, "HEAD"), f"{what}: a commit is lost"
+
+    def to_trash(t):
+        m = next(m for m in live.values() if str(m.w) == t["path"])
+        held[t["id"]] = live.pop(m.name)
+        m.calm = False
+
+    def restore(id):
+        same(answer(p, "restore", id)["path"], str(held[id].w))
+        m = held.pop(id)
+        live[m.name] = m
+
+    for i in range(rng.randint(2, 3)):
+        live[f"w{i}"] = Model(f"w{i}")
+    try:
+        for _ in range(7):
+            for m in live.values():
+                for kind in rng.sample(KINDS, rng.choice([0, 0, 1, 2, 4])):
+                    m.change(kind), story.append(f"{m.name} {kind}")
+                if rng.random() < 0.4:
+                    git(r, "merge", "-q", "--no-edit", "--no-ff", m.name), story.append(f"merge {m.name}")
+                    m.open = False
+                if rng.random() < 0.5:
+                    calm(m.w)
+                    m.calm = True
+                m.seen()
+            step = rng.choice(["remove", "remove", "force", "force", "clean", "restore", "restore", "attack", "purge"])
+            m = rng.choice(list(live.values())) if live else None
+            story.append(f"{step} {m and m.name}")
+            if step == "remove" and m:
+                doc = answer(p, "remove", m.name, code=1 if m.blockers() else 0)
+                same(set(kinds(doc)) if m.blockers() else set(), m.blockers())
+                m.blockers() or to_trash(doc["removed"])
+            elif step == "force" and m:
+                doc = answer(p, "remove", m.name, "--force")
+                same({b["kind"] for b in doc["forced"]}, m.blockers())
+                to_trash(doc["removed"])
+            elif step == "clean":
+                want = {str(m.w) for m in live.values() if m.own and m.calm and not m.blockers()}
+                doc = answer(p, "clean", "--yes")
+                same({t["path"] for t in doc["removed"]}, want)
+                [to_trash(t) for t in doc["removed"]]
+            elif step == "restore" and held:
+                restore(rng.choice(list(held)))
+            elif step == "attack":
+                attack(r)
+            elif step == "purge" and held and rng.random() < 0.5:
+                same({t["id"] for t in answer(p, "trash", "--purge", "--days", "0")["purged"]}, set(held), "what goes is named")
+                gone += held.values()
+                held.clear()
+            verify(step)
+        attack(r)
+        for id in list(held):
+            restore(id)
+        verify("all restored")
+    except Exception as e:
+        raise AssertionError(f"SEED={seed}, after {', '.join(story)}: {e}") from e
+    shutil.rmtree(p)
+
+
+@check("rule", "after any random run of commands each file and commit is in place, in the trash and restorable, or was named")
+def nothing_lost():
+    """make test ONLY=nothing_lost SEED=7 SEQUENCES=200 runs other ones, and SEQUENCES=1 with a seed from a failure that one."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    first, n = int(os.environ.get("SEED", time.time())), int(os.environ.get("SEQUENCES", 25))
+    print(f"     nothing_lost: SEED={first} SEQUENCES={n}", flush=True)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(sequence, range(first, first + n)))

@@ -141,7 +141,8 @@ fn list(args: &Args) -> Result<(), Failure> {
     let trees: Vec<_> = trees.into_iter().filter(|(_, t)| args.all || !t.main_checkout).collect();
     let registered = repos.iter().flat_map(|r| &r.trees).filter(|t| !t.main_checkout);
     let registered: Vec<&Path> = registered.map(|t| t.path.as_path()).collect();
-    let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered));
+    let programs = facts::programs();
+    let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered, programs.as_ref()));
     if args.json {
         println!("{}", json!({ "worktrees": all }));
         return Ok(());

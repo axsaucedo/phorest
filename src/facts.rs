@@ -2,11 +2,13 @@
 
 use crate::git::{CACHES, Repo, Tree, git, line, merged_tree, read, text};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{env, fs};
 
 /// One worktree as `wtt list --json` shows it. ADR-002 calls it W. What could not be found out is None.
 #[derive(Serialize)]
@@ -25,7 +27,15 @@ pub struct Facts {
     pub changed: Option<usize>,
     pub untracked: Option<usize>,
     pub ignored: Option<usize>,
+    pub busy: Option<Vec<Busy>>,
     pub blockers: Vec<Blocker>,
+}
+
+#[derive(Serialize)]
+pub struct Busy {
+    pub pid: u32,
+    pub program: String,
+    pub pane: Option<String>,
 }
 
 /// A reason not to remove a worktree, with what would be lost or what is in the way. ADR-001 lists the kinds.
@@ -56,7 +66,7 @@ impl State {
 
 /// Everything about one worktree, read now. `registered` are the paths of all worktrees we know of. What removes a
 /// worktree asks this function too, so that the list and the removal cannot disagree.
-pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path]) -> Facts {
+pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&Programs>) -> Facts {
     let head = tree.head.as_deref();
     // With a diverged main the numbers are those against the local one.
     let main = repo.refs().main.as_ref().and_then(|m| m.tips.first());
@@ -65,7 +75,8 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path]) -> Facts {
     let status = tree.admin.as_ref().and_then(|_| status(&tree.path));
     let count = |f: fn(&Status) -> &Vec<String>| status.as_ref().filter(|s| s.whole).map(|s| f(s).len());
     let state = state(repo, tree);
-    let blockers = blockers(repo, tree, registered, state, status.as_ref());
+    let busy = programs.map(|p| p.inside(&tree.path));
+    let blockers = blockers(repo, tree, registered, state, status.as_ref(), busy.as_deref());
     Facts {
         repo: repo.path.to_string_lossy().into_owned(),
         name: tree.name.clone(),
@@ -81,11 +92,19 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path]) -> Facts {
         changed: count(|s| &s.changed),
         untracked: count(|s| &s.untracked),
         ignored: count(|s| &s.ignored),
+        busy,
         blockers,
     }
 }
 
-fn blockers(repo: &Repo, tree: &Tree, registered: &[&Path], state: State, status: Option<&Status>) -> Vec<Blocker> {
+fn blockers(
+    repo: &Repo,
+    tree: &Tree,
+    registered: &[&Path],
+    state: State,
+    status: Option<&Status>,
+    busy: Option<&[Busy]>,
+) -> Vec<Blocker> {
     let mut found: Vec<Blocker> = Vec::new();
     let mut unknown = Vec::new();
     let mut add = |kind, names: Vec<String>| {
@@ -134,6 +153,10 @@ fn blockers(repo: &Repo, tree: &Tree, registered: &[&Path], state: State, status
     match only_here(repo, tree, state) {
         Some(commits) => add("commits", commits),
         None => unknown.push("which commits are only here: git rev-list failed"),
+    }
+    match busy {
+        Some(b) => add("busy", b.iter().map(|b| format!("{} {}", b.program, b.pid)).collect()),
+        None => unknown.push("which programs are in it: lsof failed"),
     }
     add("unknown", unknown.into_iter().map(str::to_string).collect());
     found
@@ -298,4 +321,102 @@ fn is_cache(tree: &Path, ignored: &str) -> bool {
         own.lines().any(|l| l.trim_end() == "*")
     };
     whole || Path::new(ignored).ancestors().skip(1).any(|a| a.ends_with(".venv") && ignores_itself(a))
+}
+
+/// The programs of this user that are running, with their folders and open files.
+pub struct Programs {
+    list: Vec<Program>,
+    /// The folder and the name of each ph pane.
+    panes: Vec<(PathBuf, String)>,
+}
+
+#[derive(Default)]
+struct Program {
+    pid: u32,
+    parent: u32,
+    name: String,
+    folder: Option<String>,
+    paths: Vec<String>,
+}
+
+/// Asks lsof once for everything, which is as fast as asking for one folder. None unless the answer is whole: lsof must
+/// say it went well and must show this very process.
+pub fn programs() -> Option<Programs> {
+    let mut lsof = Command::new("lsof");
+    lsof.args(["-nP", "-w", "+c", "0", "-F", "pcRfn"]).env("LC_ALL", "en_US.UTF-8").stdin(Stdio::null());
+    let out = read(&mut lsof)?;
+    let (mut list, mut is_folder): (Vec<Program>, bool) = (Vec::new(), false);
+    for l in text(&out).lines().filter(|l| !l.is_empty()) {
+        // The first letter says what the line is.
+        let (key, value) = l.split_at(l.chars().next().map_or(0, char::len_utf8));
+        if key == "p" {
+            list.push(Program { pid: value.parse().ok()?, ..Program::default() });
+            continue;
+        }
+        let Some(p) = list.last_mut() else { continue };
+        match key {
+            "R" => p.parent = value.parse().ok()?,
+            "c" => p.name = value.to_string(),
+            "f" => is_folder = value == "cwd",
+            "n" if value.starts_with('/') => {
+                if is_folder {
+                    p.folder = Some(value.to_string());
+                }
+                p.paths.push(value.to_string());
+            }
+            _ => {}
+        }
+    }
+    // wtt and the git processes it has started stand in worktrees too, but they do not count.
+    let parents: HashMap<u32, u32> = list.iter().map(|p| (p.pid, p.parent)).collect();
+    let me = std::process::id();
+    parents.get(&me)?;
+    let ours = |pid: u32| std::iter::successors(Some(pid), |p| parents.get(p).copied()).take(64).any(|p| p == me);
+    list.retain(|p| !ours(p.pid));
+    Some(Programs { list, panes: panes().unwrap_or_default() })
+}
+
+/// ph knows its panes by folder only, not by process.
+fn panes() -> Option<Vec<(PathBuf, String)>> {
+    env::var_os("PH_SOCK")?;
+    let out = read(Command::new("ph").args(["ls", "--json"]).stdin(Stdio::null()))?;
+    let all: Vec<serde_json::Value> = serde_json::from_slice(&out).ok()?;
+    let pane =
+        |p: &serde_json::Value| Some((fs::canonicalize(p["folder"].as_str()?).ok()?, p["pane"].as_str()?.into()));
+    Some(all.iter().filter_map(pane).collect())
+}
+
+impl Programs {
+    fn inside(&self, path: &Path) -> Vec<Busy> {
+        let folder = lsof_name(path);
+        let below = |p: &String| p.strip_prefix(&folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let here = self.list.iter().filter(|p| p.paths.iter().any(below));
+        here.map(|p| Busy { pid: p.pid, program: p.name.clone(), pane: self.pane(p) }).collect()
+    }
+
+    /// The pane that stands in the program's folder. With two of them there is no telling which one it is.
+    fn pane(&self, program: &Program) -> Option<String> {
+        let folder = program.folder.as_ref()?;
+        let mut there = self.panes.iter().filter(|(f, _)| lsof_name(f) == *folder);
+        there.next().filter(|_| there.next().is_none()).map(|(_, name)| name.clone())
+    }
+}
+
+/// A path as lsof prints it: everything that is not printable has an escape.
+fn lsof_name(path: &Path) -> String {
+    let mut out = String::new();
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\x7f' => out.push_str("\\x7f"),
+            '\0'..='\x1f' => out.extend(['^', (c as u8 + b'@') as char]),
+            _ => out.push(c),
+        }
+    }
+    out
 }

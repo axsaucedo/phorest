@@ -910,3 +910,69 @@ def busy_pane():
         same((p / "asked").read_text(), "ls --json\n")
         write(p / "panes.json", "nonsense")
         same([b["pane"] for b in listed(p, env=env | {"PH_SOCK": "/nowhere"})[str(w)]["busy"]], [None])
+
+
+# Disk and the list as text
+
+
+@check("live", "size is what du counts, and null when nobody asked or du could not look")
+def size():
+    p = place("size")
+    r = repo(p / "r")
+    w, shut, gone = worktree(r, "w"), worktree(r, "shut", at=p / "shut"), worktree(r, "gone")
+    write(w / "logs/big", "x" * 3_000_000), write(w / "target/more", "y" * 500_000), os.link(w / "logs/big", w / "logs/same")
+    with open(w / "sparse", "wb") as f:
+        f.truncate(50_000_000)
+    write(shut / "d/x")
+    shutil.rmtree(gone)
+    (shut / "d").chmod(0)
+    got, plain = listed(p, "--size", "--all"), listed(p)
+    (shut / "d").chmod(0o755)
+    for x in (w, r):
+        blocks = subprocess.run(["/usr/bin/du", "-s", x], capture_output=True, env={"BLOCKSIZE": "512"}).stdout.split()[0]
+        same(got[str(x)]["size"], int(blocks) * 512, x.name)
+    assert 3_500_000 < got[str(w)]["size"] < 4_500_000, "neither links nor holes count"
+    same([got[str(x)]["size"] for x in (shut, gone)], [None, None])
+    same({x["size"] for x in plain.values()}, {None})
+
+
+@check("rule", "list --json has exactly the fields of ADR-002")
+def fields():
+    p = place("fields")
+    worktree(repo(p / "r"), "w")
+    doc = answer(p, "list")
+    same(list(doc), ["worktrees"])
+    same(list(doc["worktrees"][0]), ["repo", "name", "path", "branch", "head", "main_checkout", "state", "finished", "committed", "ahead",
+                                      "behind", "changed", "untracked", "ignored", "busy", "blockers", "size"])
+    same(answer(place("fields_none"), "list"), {"worktrees": []})
+
+
+@check("rule", "the text list has one line per worktree under its repository, with an age that no time zone changes")
+def list_text():
+    p = place("list_text")
+    r = repo(p / "r")
+    now = int(time.time())
+    for name, ago, want in (("aa", 5 * 60 + 30, "5m"), ("bb", 3 * 3600 + 60, "3h"), ("cc", 5 * 86400 + 60, "5d"), ("dd", 800 * 86400, "2y"), ("ee", -7200, "now")):
+        w = worktree(r, name, "-b", f"b-{name}")
+        write(w / name), git(w, "add", name), git(w, "commit", "-qm", "x", env={"GIT_COMMITTER_DATE": f"{now - ago} -0500"})
+        write(w / ".env")
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "b-bb")
+    odd = worktree(r, "red\x1b[31m\nline", "-b", "odd")
+    out = wtt(p, "list")
+    same(out.returncode, 0)
+    same(wtt(p, "list", env={"TZ": "Pacific/Auckland"}).stdout, out.stdout)
+    lines = out.stdout.decode().split("\n")
+    assert str(r) in lines[0]
+    row = {n: next(l.split() for l in lines if f"b-{n}" in l) for n in ("aa", "bb", "cc", "dd", "ee")}
+    same([row[n][0] for n in row], list(row))
+    same([row[n][3] for n in row], ["5m", "3h", "5d", "2y", "now"])
+    same([row[n][2] for n in row], ["open", "merged", "open", "open", "open"])
+    assert all("ignored" in " ".join(row[n]) for n in row)
+    assert b"\x1b" not in out.stdout, "neither colours in a pipe nor escapes from a name"
+    same(len([l for l in lines if " odd " in l]), 1)
+    assert "missing" not in out.stdout.decode()
+    shutil.rmtree(odd)
+    assert "missing" in wtt(p, "list").stdout.decode()
+    sized = wtt(p, "list", "--size").stdout.decode()
+    assert "K" in sized.split("b-aa")[1].split("\n")[0], sized
+    assert wtt(place("list_text_none"), "list").stdout.strip()

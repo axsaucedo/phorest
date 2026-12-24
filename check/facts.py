@@ -1044,3 +1044,81 @@ def shell():
     out, _ = zsh("wtt list")
     assert "with space" in "".join(out) and out[-1] == f"[0] {p}"
     assert "usage" in "".join(zsh("wtt go --help")[0])
+
+
+# Diff
+
+
+@check("live", "diff names the commits and every file that differs from where the branch left main")
+def diff():
+    p = place("diff")
+    r = repo(p / "r")
+    for n in ("gone", "old name", "kept", "script"):
+        write(r / n, "".join(f"{n} {i}\n" for i in range(9)))
+    (r / "bin").write_bytes(b"\0\1\2")
+    git(r, "add", "."), git(r, "commit", "-qm", "more")
+    base = git(r, "rev-parse", "HEAD")
+    w = worktree(r, "w", "-b", "feat")
+    commit(w, "new\nline", "1\n2\n", "first: a subject"), edit(w, "line 5\n", "line 5 feat\n", "second")
+    git(w, "rm", "-q", "gone"), git(w, "mv", "old name", "new name"), git(w, "commit", "-qm", "third\n\nwith a body")
+    commit(r, "main-only")  # what main did since is not the branch's
+    edited = (w / "a.txt").read_text().replace("line 9\n", "")
+    write(w / "a.txt", edited)  # not staged
+    write(w / "staged", "1\n2\n3\n"), git(w, "add", "staged")
+    write(w / "d/loose file", "1\n2"), (w / "bin").write_bytes(b"\0\1\2\3"), (w / "raw").write_bytes(b"\0")
+    write(w / ".env"), write(w / "b.txt", "other\n"), write(w / "b.txt", "base\n")  # ignored, and touched only
+    git(w, "init", "-q", "nest")
+    before = snapshot(r)
+    got = answer(p, "diff", "feat")
+    same({k for k, v in snapshot(r).items() if before.get(k) != v}, set(), "nothing is written")
+    same(os.listdir(lib.TMP / "tmpdir"), [])
+    same(list(got), ["base", "commits", "files"])
+    same(got["base"], base)
+    subjects = ["third", "second", "first: a subject"]
+    same(got["commits"], [{"commit": git(w, "rev-parse", f"HEAD~{i}"), "subject": s} for i, s in enumerate(subjects)])
+    same({f["path"]: (f["status"], f["added"], f["deleted"]) for f in got["files"]}, {
+        "a.txt": ("M", 1, 2), "new\nline": ("A", 2, 0), "gone": ("D", 0, 9), "new name": ("R", 0, 0), "staged": ("A", 3, 0),
+        "d/loose file": ("?", 2, 0), "bin": ("M", None, None), "raw": ("?", None, None), "nest/": ("?", None, None)})
+    text = wtt(p, "diff", "feat").stdout.decode()
+    assert all(x in text for x in (base[:7], "second", "a.txt", "d/loose file", "new\\nline")), text
+    # The reference: put the patch on a checkout of the base, and the files are those of the worktree. A patch for reading
+    # does not hold binary files, so there are none.
+    git(w, "checkout", "bin"), (w / "raw").unlink()
+    for d, args in {"plain": (), "in color": ("-c", "color.ui=always", "-c", "diff.noprefix=true", "-c", "diff.external=false")}.items():
+        for i, k in enumerate(args[1::2]):
+            git(r, "config", *k.split("="))
+        out = wtt(p, "diff", "r/w", "--patch").stdout
+        copy = worktree(r, f"copy-{len(args)}", "--detach", start=base)
+        write(p / "patch", ""), (p / "patch").write_bytes(out[out.index(b"diff --git"):])
+        git(copy, "apply", p / "patch")
+        files = lambda x: {str(f.relative_to(x)): f.read_bytes() for f in x.rglob("*") if f.is_file() and "nest" not in f.parts and f.name not in (".git", ".env")}
+        same(files(copy), files(w), d)
+
+
+@check("live", "diff in its other shapes: a conflict, nothing changed, a merged main, no main, no such worktree")
+def diff_shapes():
+    p = place("diff_shapes")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n) for n in ("conflict", "same", "pulled", "gone")}
+    lone = worktree(r, "lone")
+    edit(ws["conflict"], "line 5\n", "line 5 mine\n"), edit(r, "line 5\n", "line 5 main\n")
+    first = git(r, "rev-parse", "HEAD~")
+    git(ws["conflict"], "merge", "main", ok=False)
+    got = answer(p, "diff", "conflict")
+    same((got["base"], [f["path"] for f in got["files"]], len(got["commits"])), (first, ["a.txt"], 1))
+    same(answer(p, "diff", "same"), {"base": first, "commits": [], "files": []})
+    commit(ws["pulled"], "own"), git(ws["pulled"], "merge", "-q", "--no-edit", "main")
+    got = answer(p, "diff", str(ws["pulled"]))
+    same((got["base"], [f["path"] for f in got["files"]]), (git(r, "rev-parse", "main"), ["own"]), "what came from main is not its own")
+    git(lone, "checkout", "-q", "--orphan", "alone"), git(lone, "commit", "-qm", "root")
+    shutil.rmtree(ws["gone"])
+    s = worktree(repo(p / "s", "trunk"), "nomain")
+    worktree(r, "twice"), worktree(p / "s", "twice")
+    for name in ("alone", "gone", "nomain", "nothing", "conf"):
+        assert answer(p, "diff", name, code=1)["error"], name
+    same(len(answer(p, "diff", "twice", code=1)["matches"]), 2)
+    same(answer(p, "diff", "s/twice", code=1).get("matches"), None, "found, but there is no main")
+    out = wtt(p, "diff", "conflict")
+    same(out.returncode, 0)
+    assert b"a.txt" in out.stdout and b"edit" in out.stdout and first[:7].encode() in out.stdout
+    answer(p, "diff", code=2)

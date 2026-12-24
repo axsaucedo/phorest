@@ -5,6 +5,29 @@ from pathlib import Path
 import lib
 from lib import DAY, NOW, World, check, files, nfc, put, same, true
 
+@check("remove", "rule")
+def a_real_program_then_a_real_kill(world):
+    """The ordinary bad day, before any made up case: a program sits in the folder, and later wtt itself is killed."""
+    r = world.repo()
+    w = r.merged("w")
+    put(w / "data/run.log", "a week\n")
+    tail = subprocess.Popen(["/usr/bin/tail", "-f", "data/run.log"], cwd=w, env=world.env(), stdout=subprocess.PIPE)
+    world.procs.append(tail)
+    true(tail.stdout.readline() == b"a week\n", "fixture: tail runs")
+    before = r.everything()
+    for command in (["remove", "w"], ["remove", "w", "--force"]):
+        true("busy" in kinds(world.wtt(*command, code=1)["blockers"]), f"{command} is refused as busy")
+    same(world.wtt("clean", "--yes")["removed"], [], "clean leaves it alone")
+    same(r.everything(), before, "nothing changed while the program runs")
+    tail.kill()
+    tail.wait()
+    attempt(world, 0.3, "remove", "w", "--force")
+    if r.everything() != before:
+        ids = trash_ids(world) or [world.wtt("remove", w, "--force")["removed"]["id"]]
+        world.wtt("restore", ids[0])
+    same(r.everything(), before, "all is there after a kill and a restore")
+    comes_back(world, r, remove(world, r, w, "--force")["removed"], before)
+
 CASES = {}
 
 def case(kinds, names=(), extra=(), force=True):
@@ -346,6 +369,49 @@ def name_of_a_worktree(world, how):
     a = remove(world, r, w, target={"folder": "w", "branch": "topic/w", "repo/name": "repo/w", "path": w}[how])
     same((nfc(a["removed"]["path"]), a["removed"]["branch"]), (nfc(w), "topic/w"), "what was removed")
     comes_back(world, r, a["removed"], before)
+
+FORMS = {"option first": "remove --force w", "json first": "--json remove w --force", "relative path": "remove .github/worktrees/w --force",
+         "dot path": "remove ./dir/../.github/worktrees/w --force", "trailing slash": "remove {w}/ --force", "through a link": "remove {link}/w --force",
+         "a link to it": "remove {link}/w-link --force", "a folder inside it": "remove {w}/dir --force", "two dashes": "remove --force -- w",
+         "another case": "remove W --force"}
+
+@check("remove", "rule", *FORMS)
+def form_of_use(world, form):
+    """The ADRs do not say which of these forms work. Either way only w may go, or nothing."""
+    r, w = one(world)
+    r.wt("w2")
+    put(w / ".env", "test value\n")
+    link = world.dir / "link"
+    link.symlink_to(w.parent)
+    (w.parent / "w-link").symlink_to(w)
+    before = r.everything()
+    args = [a.format(w=w, link=link) for a in FORMS[form].split()]
+    code, out, err = world.run([lib.WTT, *args, *([] if "--json" in args else ["--json"])], cwd=r.path)
+    true(code in (0, 1, 2), "an exit code of ours", (code, out, err))
+    true(link.is_symlink() and (w.parent / "w-link").is_symlink(), "the links stay")
+    if code:
+        return same(r.everything(), before, "a refused form changes nothing")
+    t, = world.wtt("trash")["trash"]
+    is_gone(world, r, w, t)
+    comes_back(world, r, t, before)
+
+@check("remove", "rule", "subfolder of main", "another worktree", "outside")
+def remove_and_restore_from(world, place):
+    r, w = one(world)
+    other = r.wt("other")
+    cwd = {"subfolder of main": r.path / "dir", "another worktree": other / "dir", "outside": world.home}[place]
+    before = r.everything()
+    t = world.wtt("remove", "w", cwd=cwd)["removed"]
+    is_gone(world, r, w, t)
+    world.wtt("restore", t["id"], cwd=cwd)
+    same(r.everything(), before, "the repository after both")
+
+@check("purge", "rule")
+def days_without_purge_deletes_nothing(world):
+    r = world.repo()
+    i = aged(world, r, 100)[100]
+    world.run([lib.WTT, "trash", "--days", "0", "--json"])
+    same(trash_ids(world), [i], "only --purge deletes")
 
 @check("remove", "rule")
 def name_of_two_worktrees(world):

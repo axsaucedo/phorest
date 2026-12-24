@@ -351,7 +351,10 @@ struct Program {
 /// say it went well and must show this very process.
 pub fn programs() -> Option<Programs> {
     let mut lsof = Command::new("lsof");
-    lsof.args(["-nP", "-w", "+c", "0", "-F", "pcRfn"]).env("LC_ALL", "en_US.UTF-8").stdin(Stdio::null());
+    lsof.args(["-nP", "-w", "+c", "0", "-F", "pcRfn"])
+        .env("LC_ALL", "en_US.UTF-8")
+        .current_dir("/")
+        .stdin(Stdio::null());
     let out = read(&mut lsof)?;
     let (mut list, mut is_folder): (Vec<Program>, bool) = (Vec::new(), false);
     for l in text(&out).lines().filter(|l| !l.is_empty()) {

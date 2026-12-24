@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{env, fs, process, thread};
+use std::{env, fs, process};
 
 const USAGE: &str = "\
 usage: wtt COMMAND [--json]
@@ -147,13 +147,14 @@ struct List {
 }
 
 fn list(args: &Args) -> Result<(), Failure> {
-    let programs = thread::spawn(facts::programs);
+    // Before the first git, not beside it: a git that ends while lsof looks can lose its parent, and then it does not
+    // look like one of ours but like a program in the worktree.
+    let programs = facts::programs();
     let repos = repos(args.repo.as_ref(), args.all)?;
     let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
     let trees: Vec<_> = trees.filter(|(_, t)| args.all || !t.main_checkout).collect();
     let registered = repos.iter().flat_map(|r| &r.trees).filter(|t| !t.main_checkout);
     let registered: Vec<&Path> = registered.map(|t| t.path.as_path()).collect();
-    let programs = programs.join().ok().flatten();
     let worktrees = git::parallel(&trees, |(r, t)| {
         let mut f = facts::facts(r, t, &registered, programs.as_ref());
         f.size = if args.size { facts::size(&t.path) } else { None };

@@ -286,12 +286,13 @@ def state_after(world, history):
         same([b for b in seen["blockers"] if b["kind"] == "commits"], [], "a finished one has no commits of its own")
 
 PARTS = {"fix": "fix", "two": "fix-two", "sEARCH": "Search", "other": "other", "topic/pay": "other", "bank/": "other", "bank/o": "other",
-         "PAY": "other", "shop/fix-": "fix-two"}
+         "PAY": "other", "shop/fix-": "fix-two", "bank": "main of bank"}
 
 def shop_and_bank(world):
     a, b = world.repo("shop"), world.repo("bank")
     paths = {n: a.wt(n) for n in ("fix", "fix-two", "Search")}
     paths["other"] = b.wt("topic/pay", at="other")
+    paths["main of bank"] = b.path
     return paths
 
 @check("go", "rule", *PARTS)

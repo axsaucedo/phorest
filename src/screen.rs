@@ -1104,7 +1104,7 @@ fn said(name: &str, what: &str) -> Vec<Span> {
 
 /// The panel of a refusal: each thing that is in the way.
 fn stays(name: &str, blockers: &[Value]) -> Panel {
-    let mut parts = vec![Part::Row(vec![(Ink::Glow, name.into()), (Ink::Text, " stays where it is.".into())])];
+    let mut parts = vec![Part::Text(Ink::Text, format!("{name} stays where it is."))];
     parts.extend(in_the_way(blockers));
     Panel::new(Kind::Text, "not done".into(), parts, keys(&[("esc", "closes")]))
 }

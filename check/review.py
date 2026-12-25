@@ -112,3 +112,16 @@ def reftable():
     same(answer(p, "restore", t["id"]), {"path": str(w), "branch": "w"})
     same((git(w, "branch", "--show-current"), git(w, "for-each-ref")), ("w", refs))
     same(git(r, "reflog", "show", "--format=%H %gs", "w"), log)
+
+
+@check("live", "a restore in a copy of a repository changes nothing in the original")
+def copied_repository():
+    p = place("copied_repository")
+    r = repo(p / "r")
+    commit(worktree(r, "w"), "mine")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    subprocess.run(["/bin/cp", "-R", r, p / "copy"], check=True)
+    before = files(r)
+    wtt(p / "copy", "restore", t["id"])
+    after = files(r)
+    same(sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k)), [], "changed in the original")

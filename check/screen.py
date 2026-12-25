@@ -627,7 +627,7 @@ def screen_update():
         assert git(r, "rev-parse", "main") != tip
         t.press("u"), t.until("update main"), t.press("y")
         t.until(lambda: t.line("/r", "updated", "1 commit"))
-        assert t.line("/split", "diverged") and t.line("/lone", "no-remote"), t.text()
+        t.until(lambda: t.line("/split", "diverged") and t.line("/lone", "no-remote"))
         same((git(r, "rev-parse", "main"), git(p / "split", "rev-parse", "main")), (tip, stuck))
         same(git(r, "status", "--porcelain"), "")
         t.press(ESCAPE), t.gone("diverged")
@@ -638,6 +638,6 @@ def screen_update():
 def screen_keys_all():
     p = place("screen_keys_all")
     with Terminal(p) as t:
-        t.press("?"), t.until("filters by")
+        t.press("?"), t.until(lambda: t.line("│ q"))
         rows = [l.strip(" │").split() for l in t.screen.display if l.count("│") == 4]
         same({r[0] for r in rows if r} >= {"j", "enter", "/", "d", "n", "x", "c", "l", "u", "t", "?", "esc", "q"}, True, t.text())

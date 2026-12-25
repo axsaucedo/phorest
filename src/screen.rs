@@ -3,7 +3,7 @@
 
 use crate::facts::{self, Facts};
 use crate::git;
-use crate::look::{self, AMBER, DIM, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
+use crate::look::{self, AMBER, DIM, GREEN, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
 use crate::{Failure, age, count, failed, human, notes, progress, short};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -60,7 +60,9 @@ enum News {
 enum What {
     Diff,
     Trash,
+    Finished,
     New,
+    Clean,
     Remove,
     Restore,
 }
@@ -71,8 +73,9 @@ impl What {
         match self {
             What::New => "making",
             What::Remove => "removing",
+            What::Clean => "cleaning up",
             What::Restore => "restoring",
-            What::Diff | What::Trash => "",
+            What::Diff | What::Trash | What::Finished => "",
         }
     }
 
@@ -464,6 +467,9 @@ impl Screen {
                 self.read();
             }
             News::Answer(number, what, name, answer) => {
+                if what == What::Finished {
+                    self.read();
+                }
                 if matches!(self.panel, Some(Panel { kind: Kind::Wait(n), .. }) if n == number) {
                     self.panel = Some(match answer["error"].as_str() {
                         Some(e) => no(&name, e),
@@ -481,7 +487,8 @@ impl Screen {
         let (number, tell, name) = (self.asked, self.tell.clone(), name.to_string());
         let args: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
         thread::spawn(move || {
-            let answer = if what.only_reads() {
+            // Which ones are finished is asked with a look at all programs, as before a removal.
+            let answer = if what.only_reads() && what != What::Finished {
                 let _gate = GATE.read();
                 command(&args)
             } else {
@@ -519,7 +526,10 @@ impl Screen {
                 self.filter.clear();
                 said(name, if what == What::New { " is made, enter goes there" } else { " is back in its place" })
             }
-            What::Diff | What::Trash => Vec::new(),
+            What::Clean => {
+                said(&count(list(&answer["removed"]).len(), "worktree"), " in the trash, t brings them back")
+            }
+            What::Diff | What::Trash | What::Finished => Vec::new(),
         };
         let notes: Vec<&str> = list(&answer["notes"]).iter().filter_map(Value::as_str).collect();
         let notes =
@@ -635,6 +645,10 @@ impl Screen {
             KeyCode::Char('/') => self.typing = true,
             KeyCode::Char('n') if self.idle() => self.panel = Some(new(String::new())),
             KeyCode::Char('x') if self.idle() => self.ask_remove(),
+            KeyCode::Char('c') if self.idle() => {
+                READING.fetch_add(1, Ordering::Relaxed);
+                self.wait(What::Finished, "finished worktrees", &["clean".as_ref()]);
+            }
             KeyCode::Char('t') => self.wait(What::Trash, "the trash", &["trash".as_ref()]),
             KeyCode::Char('?') => self.panel = Some(help()),
             KeyCode::Char('d') => {
@@ -932,13 +946,14 @@ impl Screen {
     }
 }
 
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("j k", "or the arrows, move"),
     ("enter", "leaves and goes to the worktree"),
     ("/", "filters by a part of REPO/NAME or branch"),
     ("d", "shows what it changed since it left main"),
     ("n", "makes a new one from an up to date main"),
     ("x", "moves it to the trash"),
+    ("c", "cleans up the finished ones, in every repository"),
     ("t", "shows the trash, and enter restores there"),
     ("?", "shows the keys"),
     ("esc", "closes a panel, clears the filter, or leaves"),
@@ -990,6 +1005,7 @@ fn no(name: &str, why: &str) -> Panel {
 /// The panel with the answer of a command that only reads.
 fn shown(what: What, name: &str, answer: &Value) -> Panel {
     match what {
+        What::Finished => finished(answer),
         What::Trash => in_trash(list(&answer["trash"])),
         _ => diff(name, answer),
     }
@@ -1000,6 +1016,32 @@ fn new(name: String) -> Panel {
     let row = vec![(Ink::Glow, "❯ ".into()), (Ink::Text, plain(&name)), (Ink::Text, " ".into())];
     let parts = vec![Part::Row(row), Part::Row(span(DIM, "one name for the worktree and its branch"))];
     Panel::new(Kind::New(name), "new worktree".into(), parts, keys(&[("enter", "goes on"), ("esc", "closes")]))
+}
+
+/// What a clean-up would take, and what it would leave although it is finished.
+fn finished(answer: &Value) -> Panel {
+    let (go, stay) = (list(&answer["finished"]), list(&answer["kept"]));
+    let row = |w: &Value, why: String, ink| {
+        let repo = w["repo"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+        vec![span(Ink::Glow, text(&w["name"])), span(DIM, plain(repo)), span(GREEN, text(&w["state"])), span(ink, why)]
+    };
+    let why = |w: &Value| {
+        let one = |b: &Value| match text(&b["kind"]) {
+            kind if kind == "recent" => kind,
+            kind => format!("{} {kind}", list(&b["names"]).len()),
+        };
+        list(&w["blockers"]).iter().map(one).collect::<Vec<_>>().join(", ")
+    };
+    let mut rows: Vec<_> = go.iter().map(|w| row(w, "goes to the trash".into(), Ink::Text)).collect();
+    rows.extend(stay.iter().map(|w| row(w, format!("stays: {}", why(w)), AMBER)));
+    let table = Part::Table(rows, &[], &[0, 1, 3]);
+    if go.is_empty() {
+        let none = Part::Row(span(Ink::Text, "nothing can go"));
+        return Panel::new(Kind::Text, "clean up".into(), vec![none, table], keys(&[("esc", "closes")]));
+    }
+    let title = format!("clean up {}", count(go.len(), "worktree"));
+    let kind = Kind::Ask(What::Clean, count(go.len(), "worktree"), vec!["clean".into(), "--yes".into()]);
+    Panel::new(kind, title, vec![table], keys(&[("y", "removes them"), ("any other key", "does nothing")]))
 }
 
 fn in_trash(all: &[Value]) -> Panel {

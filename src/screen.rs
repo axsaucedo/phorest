@@ -4,7 +4,7 @@
 use crate::effects::Trashed;
 use crate::facts::{self, Changes, Facts, State};
 use crate::git;
-use crate::look::{self, AMBER, DIM, GREEN, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
+use crate::look::{self, AMBER, Canvas, DIM, GREEN, Ink, Line, RED, Span, flat, plain, span, width};
 use crate::{Failure, commit_row, count, failed, file_row, human, notes, progress, short, trash_row};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -1290,85 +1290,8 @@ fn typed(text: &mut String, key: KeyEvent) {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct Cell {
-    /// Empty for the right half of a wide letter.
-    text: String,
-    colour: Option<Rgb>,
-    ground: Option<Rgb>,
-    bold: bool,
-}
-
-/// What the terminal shall show.
-struct Canvas {
-    w: usize,
-    h: usize,
-    ph: bool,
-    cells: Vec<Cell>,
-    /// The column where text ends.
-    end: usize,
-    /// Where one types.
-    cursor: Option<(usize, usize)>,
-}
-
+/// What only the screen does with a canvas.
 impl Canvas {
-    fn new(w: usize, h: usize, ph: bool) -> Canvas {
-        let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
-        Canvas { w, h, ph, end: w, cells: vec![blank; w * h], cursor: None }
-    }
-
-    /// Writes text from this place on, as far as the line goes, and gives the place after it.
-    fn put(&mut self, mut x: usize, y: usize, ink: Ink, text: &str) -> usize {
-        for letter in text.chars() {
-            let wide = width(letter.encode_utf8(&mut [0; 4]));
-            if y >= self.h || x + wide > self.end {
-                break;
-            }
-            let at = y * self.w + x;
-            if wide == 0 {
-                // An accent belongs to the letter before it.
-                if x > 0 {
-                    let half = x > 1 && self.cells[at - 1].text.is_empty();
-                    self.cells[at - 1 - half as usize].text.push(letter);
-                }
-                continue;
-            }
-            // Half of a wide letter cannot stay.
-            if self.cells[at].text.is_empty() && x > 0 {
-                self.cells[at - 1].text = " ".into();
-            }
-            if x + wide < self.w && self.cells[at + wide].text.is_empty() {
-                self.cells[at + wide].text = " ".into();
-            }
-            let (colour, ground) = look::colours(self.ph, ink, x, y);
-            let bold = ink == Ink::Title;
-            self.cells[at] = Cell { text: letter.into(), colour, ground, bold };
-            if wide == 2 {
-                self.cells[at + 1] = Cell { text: String::new(), colour, ground, bold };
-            }
-            x += wide;
-        }
-        x
-    }
-
-    fn spans(&mut self, x: usize, y: usize, spans: &[Span]) -> usize {
-        spans.iter().fold(x, |x, (ink, text)| self.put(x, y, *ink, text))
-    }
-
-    /// A line of the frame with text at its left and at its right. The right one goes first when both do not fit.
-    fn across(&mut self, (x, w): (usize, usize), y: usize, start: char, left: &[Span], right: &[Span], end: char) {
-        self.end = self.w;
-        let left = look::fit(left.to_vec(), w - 4);
-        self.put(x, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(w - 2)));
-        let after = self.spans(x + 2, y, &left);
-        let long = width(&flat(right)) + 2;
-        if long > 2 && after + long < x + w - 1 {
-            let x = self.put(x + w - 2 - long, y, Ink::Text, " ");
-            let x = self.spans(x, y, right);
-            self.put(x, y, Ink::Text, " ");
-        }
-    }
-
     /// Takes the light off everything, since a panel stands before it.
     fn fade(&mut self) {
         for c in &mut self.cells {
@@ -1439,12 +1362,7 @@ impl Canvas {
             if !plain && style != (cell.colour, cell.ground, cell.bold) {
                 style = (cell.colour, cell.ground, cell.bold);
                 out += if cell.bold { "\x1b[0;1m" } else { "\x1b[0m" };
-                if let Some((r, g, b)) = cell.colour {
-                    out += &format!("\x1b[38;2;{r};{g};{b}m");
-                }
-                if let Some((r, g, b)) = cell.ground {
-                    out += &format!("\x1b[48;2;{r};{g};{b}m");
-                }
+                out += &look::sgr(cell.colour, cell.ground);
             }
             out += &cell.text;
             // A terminal may have its own mind about how wide an unusual letter is, so the next one gets its place.

@@ -215,6 +215,92 @@ impl Pen {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Cell {
+    /// Empty for the right half of a wide letter.
+    pub text: String,
+    pub colour: Option<Rgb>,
+    pub ground: Option<Rgb>,
+    pub bold: bool,
+}
+
+/// What the terminal shall show.
+pub struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    pub ph: bool,
+    pub cells: Vec<Cell>,
+    /// The column where text ends.
+    pub end: usize,
+    /// Where one types.
+    pub cursor: Option<(usize, usize)>,
+}
+
+impl Canvas {
+    pub fn new(w: usize, h: usize, ph: bool) -> Canvas {
+        let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
+        Canvas { w, h, ph, end: w, cells: vec![blank; w * h], cursor: None }
+    }
+
+    /// Writes text from this place on, as far as the line goes, and gives the place after it.
+    pub fn put(&mut self, mut x: usize, y: usize, ink: Ink, text: &str) -> usize {
+        for letter in text.chars() {
+            let wide = width(letter.encode_utf8(&mut [0; 4]));
+            if y >= self.h || x + wide > self.end {
+                break;
+            }
+            let at = y * self.w + x;
+            if wide == 0 {
+                // An accent belongs to the letter before it.
+                if x > 0 {
+                    let half = x > 1 && self.cells[at - 1].text.is_empty();
+                    self.cells[at - 1 - half as usize].text.push(letter);
+                }
+                continue;
+            }
+            // Half of a wide letter cannot stay.
+            if self.cells[at].text.is_empty() && x > 0 {
+                self.cells[at - 1].text = " ".into();
+            }
+            if x + wide < self.w && self.cells[at + wide].text.is_empty() {
+                self.cells[at + wide].text = " ".into();
+            }
+            let (colour, ground) = colours(self.ph, ink, x, y);
+            let bold = ink == Ink::Title;
+            self.cells[at] = Cell { text: letter.into(), colour, ground, bold };
+            if wide == 2 {
+                self.cells[at + 1] = Cell { text: String::new(), colour, ground, bold };
+            }
+            x += wide;
+        }
+        x
+    }
+
+    pub fn spans(&mut self, x: usize, y: usize, spans: &[Span]) -> usize {
+        spans.iter().fold(x, |x, (ink, text)| self.put(x, y, *ink, text))
+    }
+
+    /// A line of the frame with text at its left and at its right. The right one goes first when both do not fit.
+    pub fn across(&mut self, (x, w): (usize, usize), y: usize, start: char, left: &[Span], right: &[Span], end: char) {
+        self.end = self.w;
+        let left = fit(left.to_vec(), w - 4);
+        self.put(x, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(w - 2)));
+        let after = self.spans(x + 2, y, &left);
+        let long = width(&flat(right)) + 2;
+        if long > 2 && after + long < x + w - 1 {
+            let x = self.put(x + w - 2 - long, y, Ink::Text, " ");
+            let x = self.spans(x, y, right);
+            self.put(x, y, Ink::Text, " ");
+        }
+    }
+}
+
+/// What makes a terminal write in these colours.
+pub fn sgr(colour: Option<Rgb>, ground: Option<Rgb>) -> String {
+    let one = |which, c: Option<Rgb>| c.map_or(String::new(), |(r, g, b)| format!("\x1b[{which};2;{r};{g};{b}m"));
+    one(38, colour) + &one(48, ground)
+}
+
 /// The colour of the text and of the ground at a place.
 pub fn colours(ph: bool, ink: Ink, x: usize, y: usize) -> (Option<Rgb>, Option<Rgb>) {
     let glow = if ph { NEON } else { turn(x, y) };

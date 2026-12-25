@@ -2,11 +2,14 @@
 //! tell it.
 
 use crate::effects::Trashed;
-use crate::facts::{self, Changes, Facts, State};
+use crate::facts::{self, Blocker, Changes, Facts, State};
 use crate::git;
 use crate::look::{self, AMBER, Canvas, DIM, GREEN, Ink, Line, RED, Span, flat, plain, span, width};
 use crate::mainline::{self, Outcome, Update};
-use crate::{Failure, commit_row, count, failed, file_row, human, notes, progress, short, trash_row};
+use crate::{
+    Cleaned, Failure, commit_row, count, failed, file_row, human, named_blocker, next_step, notes, progress, short,
+    trash_row, word,
+};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use serde::de::DeserializeOwned;
@@ -373,18 +376,9 @@ fn command(args: &[OsString]) -> Value {
     run().unwrap_or_else(|| json!({ "error": "wtt itself did not answer" }))
 }
 
-/// A text of the answer, made fit for the screen.
-fn text(v: &Value) -> String {
-    plain(v.as_str().unwrap_or_default())
-}
-
 /// A part of the answer as the command had it.
 fn read_as<T: DeserializeOwned + Default>(v: &Value) -> T {
     T::deserialize(v).unwrap_or_default()
-}
-
-fn list(v: &Value) -> &[Value] {
-    v.as_array().map_or(&[], Vec::as_slice)
 }
 
 /// Keys and what they do, for the foot of a panel or of the screen.
@@ -554,10 +548,8 @@ impl Screen {
         }
         if let Some(why) = answer["error"].as_str() {
             self.after = None;
-            self.panel = Some(match list(&answer["blockers"]) {
-                [] => no(name, why),
-                blockers => stays(name, blockers),
-            });
+            let blockers: Vec<Blocker> = read_as(&answer["blockers"]);
+            self.panel = Some(if blockers.is_empty() { no(name, why) } else { stays(name, &blockers) });
             return;
         }
         self.end = self.after.take();
@@ -570,14 +562,14 @@ impl Screen {
                 said(name, if what == What::New { " is made, enter goes there" } else { " is back in its place" })
             }
             What::Land => said(name, " has landed and is in the trash, nothing is pushed"),
-            What::Clean => {
-                said(&count(list(&answer["removed"]).len(), "worktree"), " in the trash, t brings them back")
-            }
+            What::Clean => said(
+                &count(read_as::<Vec<Trashed>>(&answer["removed"]).len(), "worktree"),
+                " in the trash, t brings them back",
+            ),
             _ => Vec::new(),
         };
-        let notes: Vec<&str> = list(&answer["notes"]).iter().filter_map(Value::as_str).collect();
-        let notes =
-            notes.into_iter().map(|n| n.trim_start_matches("wtt: ")).filter(|n| !self.unread.iter().any(|u| u == n));
+        let notes: Vec<String> = read_as(&answer["notes"]);
+        let notes = notes.iter().map(|n| n.trim_start_matches("wtt: ")).filter(|n| !self.unread.iter().any(|u| u == n));
         let notes: Vec<Part> = notes.map(|n| Part::Text(Ink::Text, plain(n))).collect();
         if !notes.is_empty() {
             let parts = [Part::Row(self.message.clone())].into_iter().chain(notes).collect();
@@ -600,8 +592,7 @@ impl Screen {
             Part::Row(span(DIM, short(&path.to_string_lossy()))),
             Part::Text(Ink::Text, format!("It moves to the trash{branch}. For 14 days t brings both back.")),
         ];
-        let blockers = row.facts.as_ref().map(|f| json!(f.blockers)).unwrap_or_default();
-        parts.extend(in_the_way(list(&blockers)));
+        parts.extend(in_the_way(row.facts.iter().flat_map(|f| &f.blockers)));
         self.ask(
             What::Remove,
             &name,
@@ -631,7 +622,7 @@ impl Screen {
         ];
         // The commits that only it has are what lands.
         let blockers = row.facts.iter().flat_map(|f| &f.blockers).filter(|b| b.kind != "commits");
-        parts.extend(in_the_way(list(&json!(blockers.collect::<Vec<_>>()))));
+        parts.extend(in_the_way(blockers));
         self.ask(What::Land, &name, &["land".as_ref(), path.as_os_str()], format!("land {name}"), parts, "lands it");
     }
 
@@ -926,7 +917,7 @@ impl Screen {
             c.light(self.bar.now(self.plain)[0], (0, w), 1, body);
         }
         if let (1.., Some(row)) = (detail, self.row()) {
-            let blockers = row.facts.as_ref().map(|f| names(list(&json!(f.blockers)))).unwrap_or_default();
+            let blockers = row.facts.as_ref().map(|f| names(&f.blockers)).unwrap_or_default();
             let name = span(Ink::Title, format!(" {} ", plain(&row.name)));
             c.across((0, w), h - 4, '├', &name, &[], '┤');
             let path = span(DIM, short(&row.path.to_string_lossy()));
@@ -1118,36 +1109,31 @@ fn said(name: &str, what: &str) -> Vec<Span> {
 }
 
 /// The panel of a refusal: each thing that is in the way.
-fn stays(name: &str, blockers: &[Value]) -> Panel {
+fn stays(name: &str, blockers: &[Blocker]) -> Panel {
     let mut parts = vec![Part::Text(Ink::Text, format!("{name} stays where it is."))];
     parts.extend(in_the_way(blockers));
     Panel::text("not done".into(), parts)
 }
 
 /// The blockers with their names, in one line.
-fn names(blockers: &[Value]) -> Vec<Span> {
-    let one = |b: &Value| {
-        let kind = text(&b["kind"]);
-        let names = list(&b["names"]).iter().map(|n| crate::named_blocker(&kind, n.as_str().unwrap_or_default()));
-        let names = names.take(20).collect::<Vec<_>>().join(", ");
-        [(AMBER, format!("{kind} ")), (Ink::Text, format!("{names}  "))]
+fn names(blockers: &[Blocker]) -> Vec<Span> {
+    let one = |b: &Blocker| {
+        let names: Vec<_> = b.names.iter().take(20).map(|n| named_blocker(&b.kind, n)).collect();
+        [(AMBER, format!("{} ", b.kind)), (Ink::Text, format!("{}  ", names.join(", ")))]
     };
     let all: Vec<Span> = blockers.iter().flat_map(one).collect();
     if all.is_empty() { span(DIM, "nothing is in the way of removing it") } else { all }
 }
 
 /// Each kind of blocker with all of its names, and with what to do about it.
-fn in_the_way(blockers: &[Value]) -> Vec<Part> {
+fn in_the_way<'a>(blockers: impl IntoIterator<Item = &'a Blocker>) -> Vec<Part> {
     let mut rows = Vec::new();
     for b in blockers {
-        let kind = text(&b["kind"]);
-        let names = list(&b["names"]).iter().map(|n| crate::named_blocker(&kind, n.as_str().unwrap_or_default()));
-        rows.extend(
-            names
-                .enumerate()
-                .map(|(i, n)| vec![span(AMBER, if i == 0 { kind.as_str() } else { "" }), span(Ink::Text, n)]),
-        );
-        let next = crate::next_step(&kind);
+        for (i, name) in b.names.iter().enumerate() {
+            let kind = if i == 0 { b.kind.as_str() } else { "" };
+            rows.push(vec![span(AMBER, kind), span(Ink::Text, named_blocker(&b.kind, name))]);
+        }
+        let next = next_step(&b.kind);
         if !next.is_empty() {
             rows.push(vec![Vec::new(), span(DIM, next)]);
         }
@@ -1164,7 +1150,7 @@ fn no(name: &str, why: &str) -> Panel {
 /// The panel with the answer of a command that only reads.
 fn shown(what: What, name: &str, answer: &Value) -> Panel {
     match what {
-        What::Finished => finished(answer),
+        What::Finished => finished(&read_as(answer)),
         What::Trash => in_trash(read_as(&answer["trash"])),
         _ => diff(name, &read_as(answer)),
     }
@@ -1195,18 +1181,16 @@ fn updated(mut repos: Vec<Update>) -> Panel {
 }
 
 /// What a clean-up would take, and what it would leave although it is finished.
-fn finished(answer: &Value) -> Panel {
-    let (go, stay) = (list(&answer["finished"]), list(&answer["kept"]));
-    let row = |w: &Value, why: String, ink| {
-        let repo = w["repo"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default();
-        vec![span(Ink::Glow, text(&w["name"])), span(DIM, plain(repo)), span(GREEN, text(&w["state"])), span(ink, why)]
+fn finished(all: &Cleaned) -> Panel {
+    let (go, stay) = (&all.finished, &all.kept);
+    let row = |w: &Facts, why: String, ink| {
+        let repo = w.repo.rsplit('/').next().unwrap_or_default();
+        vec![span(Ink::Glow, plain(&w.name)), span(DIM, plain(repo)), span(GREEN, word(w.state)), span(ink, why)]
     };
-    let why = |w: &Value| {
-        let one = |b: &Value| match text(&b["kind"]) {
-            kind if kind == "recent" => kind,
-            kind => format!("{} {kind}", list(&b["names"]).len()),
-        };
-        list(&w["blockers"]).iter().map(one).collect::<Vec<_>>().join(", ")
+    let why = |w: &Facts| {
+        let one =
+            |b: &Blocker| if b.kind == "recent" { b.kind.clone() } else { format!("{} {}", b.names.len(), b.kind) };
+        w.blockers.iter().map(one).collect::<Vec<_>>().join(", ")
     };
     let mut rows: Vec<_> = go.iter().map(|w| row(w, "goes to the trash".into(), Ink::Text)).collect();
     rows.extend(stay.iter().map(|w| row(w, format!("stays: {}", why(w)), AMBER)));

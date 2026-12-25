@@ -90,7 +90,7 @@ pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No
             return Err("it is not finished any more".into());
         }
     }
-    let stops = |b: &Blocker| mode != Mode::Force || !facts::forceable(b.kind);
+    let stops = |b: &Blocker| mode != Mode::Force || !facts::forceable(&b.kind);
     if found.iter().any(stops) { Err(No::Blocked(found)) } else { Ok(found) }
 }
 
@@ -108,7 +108,7 @@ pub fn recent(tree: &Tree) -> Option<Blocker> {
         None if has_reftable(tree.admin.as_ref()?) => REFTABLE.to_string(),
         None => "it is not known when its HEAD moved".to_string(),
     };
-    Some(Blocker { kind: "recent", names: vec![name] })
+    Some(Blocker { kind: "recent".into(), names: vec![name] })
 }
 
 /// The time in the last line of a reflog, or that of the file if it is older: `git gc` writes the file again.
@@ -190,11 +190,13 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         }
     };
     // Whoever came in between the last look and the move is still in the folder.
-    let blocker = |kind, name: String| No::Blocked(vec![Blocker { kind, names: vec![name] }]);
     match facts::programs().map(|p| p.inside(&at)) {
         Some(inside) if inside.is_empty() => {}
         Some(inside) => return Err(undo(No::Blocked(vec![facts::busy(&inside)]))),
-        None => return Err(undo(blocker("unknown", "which programs are in it: lsof failed".into()))),
+        None => {
+            let names = vec!["which programs are in it: lsof failed".into()];
+            return Err(undo(No::Blocked(vec![Blocker { kind: "unknown".into(), names }])));
+        }
     }
     let changed = || -> Result<(), String> {
         point(admin, &at, &note)?;

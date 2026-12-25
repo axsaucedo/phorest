@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::{env, fs, thread};
 
 /// One worktree as `wtt list --json` shows it. ADR-002 calls it W. What could not be found out is None.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Facts {
     pub repo: String,
     pub name: String,
@@ -33,7 +33,7 @@ pub struct Facts {
     pub size: Option<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Busy {
     pub pid: u32,
     pub program: String,
@@ -44,14 +44,14 @@ pub struct Busy {
 }
 
 /// A reason not to remove a worktree, with what would be lost or what is in the way. ADR-001 lists the kinds.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Blocker {
-    pub kind: &'static str,
+    pub kind: String,
     pub names: Vec<String>,
 }
 
 /// ADR-002 says what each one means.
-#[derive(Serialize, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Main,
@@ -128,9 +128,9 @@ fn blockers(
 ) -> Vec<Blocker> {
     let mut found: Vec<Blocker> = Vec::new();
     let mut unknown = Vec::new();
-    let mut add = |kind, names: Vec<String>| {
+    let mut add = |kind: &str, names: Vec<String>| {
         if !names.is_empty() {
-            found.push(Blocker { kind, names });
+            found.push(Blocker { kind: kind.into(), names });
         }
     };
     let here = tree.path.to_string_lossy().into_owned();
@@ -202,7 +202,7 @@ fn blockers(
 }
 
 pub fn busy(programs: &[Busy]) -> Blocker {
-    Blocker { kind: "busy", names: programs.iter().map(|b| format!("{} {}", b.program, b.pid)).collect() }
+    Blocker { kind: "busy".into(), names: programs.iter().map(|b| format!("{} {}", b.program, b.pid)).collect() }
 }
 
 /// What `--force` may pass, because the trash keeps it.

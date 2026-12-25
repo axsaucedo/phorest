@@ -11,7 +11,7 @@ use effects::{Mode, No, Trashed};
 use facts::{Blocker, Facts, State};
 use git::{Repo, Tree};
 use look::{AMBER, DIM, Ink, Line, Span, To, plain, span};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -337,7 +337,7 @@ fn notes(w: &Facts) -> Vec<Span> {
         if !out.is_empty() {
             out.push((DIM, ", ".into()));
         }
-        if let ("busy", Some(programs)) = (b.kind, &w.busy) {
+        if let ("busy", Some(programs)) = (&*b.kind, &w.busy) {
             out.push((AMBER, "busy:".into()));
             for p in programs {
                 out.extend([(Ink::Text, " ".to_string())]);
@@ -346,7 +346,7 @@ fn notes(w: &Facts) -> Vec<Span> {
             }
             continue;
         }
-        let text = match (b.kind, b.names.len()) {
+        let text = match (&*b.kind, b.names.len()) {
             ("commits", n) => format!("{} only here", count(n, "commit")),
             ("missing", _) => "missing".to_string(),
             ("other-disk", _) => "on another disk".to_string(),
@@ -694,7 +694,7 @@ fn purged_lines(purged: &[Trashed]) -> Vec<Line> {
     title.into_iter().chain(removed(purged)).collect()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct Cleaned {
     finished: Vec<Facts>,
     kept: Vec<Facts>,
@@ -708,7 +708,7 @@ fn clean(args: &Args) -> Result<(), Failure> {
     let registered = registered(&repos);
     let trees: Vec<_> = trees(&repos).collect();
     let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered, programs.as_ref()));
-    let mut done = Cleaned { finished: vec![], kept: vec![], removed: vec![], purged: vec![] };
+    let mut done = Cleaned::default();
     let mut errors = Vec::new();
     let mut touched: Vec<&Repo> = Vec::new();
     for ((repo, tree), mut facts) in trees.into_iter().zip(all).filter(|(_, f)| f.finished) {
@@ -769,20 +769,20 @@ fn removed(all: &[Trashed]) -> Vec<Line> {
 }
 
 /// Each blocker with its names and with what to do about it.
-fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'static str)> {
+fn reasons(blockers: &[Blocker], force: bool) -> Vec<(String, String, &'static str)> {
     // --force is no way out while something else is in the way.
-    let force = force && blockers.iter().all(|b| facts::forceable(b.kind));
+    let force = force && blockers.iter().all(|b| facts::forceable(&b.kind));
     let one = |b: &Blocker| {
-        let name = |n: &String| named_blocker(b.kind, n);
+        let name = |n: &String| named_blocker(&b.kind, n);
         let mut names = b.names.iter().take(10).map(name).collect::<Vec<_>>().join(", ");
         if b.names.len() > 10 {
             names += &format!(" and {} more, which --json names", b.names.len() - 10);
         }
-        let next = match next_step(b.kind) {
+        let next = match next_step(&b.kind) {
             "" if force => "--force keeps it in the trash for 14 days",
             next => next,
         };
-        (b.kind, names, next)
+        (b.kind.clone(), names, next)
     };
     blockers.iter().map(one).collect()
 }
@@ -814,7 +814,7 @@ fn next_step(kind: &str) -> &'static str {
 }
 
 fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Line> {
-    let row = |(kind, names, what): (&str, String, &str)| {
+    let row = |(kind, names, what): (String, String, &str)| {
         let mut row = vec![span(AMBER, kind), span(Ink::Text, names)];
         row.extend(next.then(|| span(DIM, what)));
         row

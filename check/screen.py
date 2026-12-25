@@ -337,3 +337,20 @@ def screen_enter():
         code, out = t.left()
         same((code, out), (0, f"{odd}\n"))
         assert os.path.samefile(out[:-1], odd)
+
+
+# Panels
+
+
+@check("rule", "? opens a panel over the list, and Escape and q close that and not the screen")
+def screen_keys():
+    p = place("screen_keys")
+    worktree(repo(p / "r"), "w")
+    with Terminal(p) as t:
+        t.until(lambda: "w" in t.selected())
+        for key in (ESCAPE, "q"):
+            t.press("?"), t.until("filters by")
+            t.press(key), t.gone("filters by")
+        t.press("?"), t.until("filters by")
+        t.press("\x03")
+        same(t.end(), 130)

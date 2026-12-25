@@ -1,7 +1,7 @@
 //! What wtt knows about a worktree.
 
 use crate::git::{self, CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::{env, fs, thread};
 
 /// One worktree as `wtt list --json` shows it. ADR-002 calls it W. What could not be found out is None.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Facts {
     pub repo: String,
     pub name: String,
@@ -33,7 +33,7 @@ pub struct Facts {
     pub size: Option<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Busy {
     pub pid: u32,
     pub program: String,
@@ -44,14 +44,14 @@ pub struct Busy {
 }
 
 /// A reason not to remove a worktree, with what would be lost or what is in the way. ADR-001 lists the kinds.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Blocker {
-    pub kind: &'static str,
+    pub kind: String,
     pub names: Vec<String>,
 }
 
 /// ADR-002 says what each one means.
-#[derive(Serialize, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Main,
@@ -102,15 +102,12 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
     }
 }
 
-/// Bytes on disk. du says nothing useful when it could not look into a folder, and fails then.
-pub fn size(path: &Path) -> Option<u64> {
-    kilobytes(&read(&mut du(path))?)
-}
-
-/// The same for the screen, which stops a du that nobody waits for any more: it can take minutes, and it stands in the
-/// worktree like any program.
-pub fn size_while(path: &Path, wanted: impl Fn() -> bool) -> Option<u64> {
-    let mut du = du(path).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+/// Bytes on disk. du says nothing useful when it could not look into a folder, and fails then. The screen stops one that
+/// nobody waits for any more: it can take minutes, and it stands in the worktree like any program.
+pub fn size(path: &Path, wanted: impl Fn() -> bool) -> Option<u64> {
+    let mut du = Command::new("du");
+    du.args(["-s", "-k"]).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut du = du.spawn().ok()?;
     while du.try_wait().ok()?.is_none() {
         if !wanted() {
             let _ = du.kill();
@@ -118,17 +115,7 @@ pub fn size_while(path: &Path, wanted: impl Fn() -> bool) -> Option<u64> {
         thread::sleep(Duration::from_millis(10));
     }
     let out = du.wait_with_output().ok().filter(|o| o.status.success())?;
-    kilobytes(&out.stdout)
-}
-
-fn du(path: &Path) -> Command {
-    let mut c = Command::new("du");
-    c.args(["-s", "-k"]).arg(path).stdin(Stdio::null());
-    c
-}
-
-fn kilobytes(said: &[u8]) -> Option<u64> {
-    text(said).split_whitespace().next()?.parse::<u64>().ok().map(|k| k * 1024)
+    text(&out.stdout).split_whitespace().next()?.parse::<u64>().ok().map(|k| k * 1024)
 }
 
 fn blockers(
@@ -141,9 +128,9 @@ fn blockers(
 ) -> Vec<Blocker> {
     let mut found: Vec<Blocker> = Vec::new();
     let mut unknown = Vec::new();
-    let mut add = |kind, names: Vec<String>| {
+    let mut add = |kind: &str, names: Vec<String>| {
         if !names.is_empty() {
-            found.push(Blocker { kind, names });
+            found.push(Blocker { kind: kind.into(), names });
         }
     };
     let here = tree.path.to_string_lossy().into_owned();
@@ -215,7 +202,7 @@ fn blockers(
 }
 
 pub fn busy(programs: &[Busy]) -> Blocker {
-    Blocker { kind: "busy", names: programs.iter().map(|b| format!("{} {}", b.program, b.pid)).collect() }
+    Blocker { kind: "busy".into(), names: programs.iter().map(|b| format!("{} {}", b.program, b.pid)).collect() }
 }
 
 /// What `--force` may pass, because the trash keeps it.
@@ -553,7 +540,7 @@ fn lsof_name(path: &Path) -> String {
 }
 
 /// What a worktree has changed since its branch left main.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Default)]
 pub struct Changes {
     pub base: String,
     pub commits: Vec<Commit>,
@@ -562,13 +549,21 @@ pub struct Changes {
     pub patch: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Commit {
     pub commit: String,
     pub subject: String,
 }
 
-#[derive(Serialize)]
+impl Changes {
+    /// The lines of all files, added and deleted.
+    pub fn lines(&self) -> (u64, u64) {
+        let sum = |n: fn(&File) -> Option<u64>| self.files.iter().filter_map(n).sum();
+        (sum(|f| f.added), sum(|f| f.deleted))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct File {
     pub path: String,
     pub status: char,

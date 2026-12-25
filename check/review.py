@@ -5,7 +5,7 @@ import subprocess
 
 import lib
 from effects import attack, files, in_trash, note, run_git_fails
-from lib import answer, check, commit, git, kinds, listed, place, repo, same, worktree, write, wtt
+from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, wtt
 
 
 @check("live", "commits in a submodule that git submodule deinit took down are named before the worktree goes")
@@ -136,11 +136,11 @@ def branch_taken_meanwhile():
     r = repo(p / "r")
     c = commit(worktree(r, "w"), "mine")
     # The agent comes right after HEAD in the trash has let go of the branch.
-    write(p / "bin/git", f"""#!/bin/sh
+    executable(p / "bin/git", f"""#!/bin/sh
 /usr/bin/git "$@"; code=$?
 case "$*" in *"--no-deref HEAD"*) /usr/bin/git -C '{r}' worktree add -q '{p}/agent' w > /dev/null 2>&1;; esac
 exit $code
-"""), (p / "bin/git").chmod(0o755)
+""")
     answer(p, "remove", "w", "--force", env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
     same(git(p / "agent", "symbolic-ref", "HEAD"), "refs/heads/w", "the fixture")
     same(git(p / "agent", "rev-parse", "--verify", "-q", "HEAD", ok=False), c)

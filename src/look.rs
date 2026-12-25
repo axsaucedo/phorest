@@ -82,7 +82,7 @@ pub enum To {
 impl To {
     pub fn styled(self) -> bool {
         let terminal = if self == To::Out { stdout().is_terminal() } else { stderr().is_terminal() };
-        terminal && !PLAIN.load(Ordering::Relaxed) && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        terminal && !PLAIN.load(Ordering::Relaxed) && !no_color()
     }
 
     fn print(self, text: &str) {
@@ -106,8 +106,13 @@ pub fn size(fd: i32) -> Option<(usize, usize)> {
     ok.then_some((size.ws_col as usize, size.ws_row as usize))
 }
 
+/// Set and not empty.
+pub fn no_color() -> bool {
+    env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+}
+
 /// In a pane of ph.
-pub fn in_ph() -> bool {
+fn in_ph() -> bool {
     env::var_os("PH_PANE").is_some()
 }
 
@@ -141,23 +146,20 @@ pub fn panel(to: To, lines: Vec<Line>, foot: Vec<Span>) {
         Line::Row(r) => width(&flat(r)),
     });
     let wide = widths.max().unwrap_or(0).max(width(&flat(&foot)) + 2);
-    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: in_ph() };
-    for (i, l) in lines.into_iter().enumerate() {
+    let w = wide + 4;
+    let mut c = Canvas::new(w, lines.len() + 1);
+    for (y, l) in lines.iter().enumerate() {
         match l {
-            Line::Title(t) if i == 0 => pen.across('╭', &span(Ink::Title, format!(" {t} ")), '╮', wide),
-            Line::Title(t) => pen.across('├', &span(Ink::Title, format!(" {t} ")), '┤', wide),
-            Line::Row(r) => {
-                pen.put(Ink::Glow, "│ ");
-                r.iter().for_each(|(ink, text)| pen.put(*ink, text));
-                pen.put(Ink::Text, &" ".repeat(wide - width(&flat(&r)) + 1));
-                pen.put(Ink::Glow, "│");
-                pen.end();
+            Line::Title(t) => {
+                let (start, end) = if y == 0 { ('╭', '╮') } else { ('├', '┤') };
+                c.across((0, w), y, start, &span(Ink::Title, format!(" {t} ")), &[], end);
             }
+            Line::Row(r) => c.row((0, w), y, r),
         }
     }
     let blank = || span(Ink::Text, " ");
-    pen.across('╰', &[blank(), foot, blank()].concat(), '╯', wide);
-    to.print(&pen.out);
+    c.across((0, w), lines.len(), '╰', &[blank(), foot, blank()].concat(), &[], '╯');
+    to.print(&c.printed());
 }
 
 /// Prints one line outside of a frame.
@@ -165,54 +167,122 @@ pub fn line(to: To, spans: &[Span]) {
     if !to.styled() {
         return to.print(&format!("{}\n", flat(spans)));
     }
-    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: in_ph() };
-    spans.iter().for_each(|(ink, text)| pen.put(*ink, text));
-    pen.end();
-    to.print(&pen.out);
+    let mut c = Canvas::new(width(&flat(spans)), 1);
+    c.spans(0, 0, spans);
+    to.print(&c.printed());
 }
 
-/// Writes text in colour and knows the place it is at.
-struct Pen {
-    out: String,
-    x: usize,
-    y: usize,
-    ph: bool,
+#[derive(Clone, PartialEq)]
+pub struct Cell {
+    /// Empty for the right half of a wide letter.
+    pub text: String,
+    pub colour: Option<Rgb>,
+    pub ground: Option<Rgb>,
+    pub bold: bool,
 }
 
-impl Pen {
-    fn put(&mut self, ink: Ink, text: &str) {
-        let mut last = None;
-        for c in text.chars() {
-            let colours = colours(self.ph, ink, self.x, self.y);
-            if last != Some(colours) {
-                if let Some((r, g, b)) = colours.0 {
-                    self.out += &format!("\x1b[38;2;{r};{g};{b}m");
-                }
-                if let Some((r, g, b)) = colours.1 {
-                    self.out += &format!("\x1b[48;2;{r};{g};{b}m");
-                }
-                last = Some(colours);
+/// What the terminal shall show.
+pub struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    pub ph: bool,
+    pub cells: Vec<Cell>,
+    /// The column where text ends.
+    end: usize,
+    /// Where one types.
+    pub cursor: Option<(usize, usize)>,
+}
+
+impl Canvas {
+    pub fn new(w: usize, h: usize) -> Canvas {
+        let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
+        Canvas { w, h, ph: in_ph(), end: w, cells: vec![blank; w * h], cursor: None }
+    }
+
+    /// Writes text from this place on, as far as the line goes, and gives the place after it.
+    pub fn put(&mut self, mut x: usize, y: usize, ink: Ink, text: &str) -> usize {
+        for letter in text.chars() {
+            let wide = width(letter.encode_utf8(&mut [0; 4]));
+            if y >= self.h || x + wide > self.end {
+                break;
             }
-            self.out.push(c);
-            self.x += width(c.encode_utf8(&mut [0; 4]));
+            let at = y * self.w + x;
+            if wide == 0 {
+                // An accent belongs to the letter before it.
+                if x > 0 {
+                    let half = x > 1 && self.cells[at - 1].text.is_empty();
+                    self.cells[at - 1 - half as usize].text.push(letter);
+                }
+                continue;
+            }
+            // Half of a wide letter cannot stay.
+            if self.cells[at].text.is_empty() && x > 0 {
+                self.cells[at - 1].text = " ".into();
+            }
+            if x + wide < self.w && self.cells[at + wide].text.is_empty() {
+                self.cells[at + wide].text = " ".into();
+            }
+            let (colour, ground) = colours(self.ph, ink, x, y);
+            let bold = ink == Ink::Title;
+            self.cells[at] = Cell { text: letter.into(), colour, ground, bold };
+            if wide == 2 {
+                self.cells[at + 1] = Cell { text: String::new(), colour, ground, bold };
+            }
+            x += wide;
         }
-        if ink != Ink::Text && last.is_some() {
-            self.out += "\x1b[0m";
-        }
+        x
     }
 
-    /// A line of the frame with text in it.
-    fn across(&mut self, left: char, text: &[Span], right: char, wide: usize) {
-        self.put(Ink::Glow, &format!("{left}─"));
-        text.iter().for_each(|(ink, t)| self.put(*ink, t));
-        self.put(Ink::Glow, &format!("{}{right}", "─".repeat(wide + 1 - width(&flat(text)))));
-        self.end();
+    pub fn spans(&mut self, x: usize, y: usize, spans: &[Span]) -> usize {
+        spans.iter().fold(x, |x, (ink, text)| self.put(x, y, *ink, text))
     }
 
-    fn end(&mut self) {
-        self.out.push('\n');
-        (self.x, self.y) = (0, self.y + 1);
+    /// A line between the two sides of the frame.
+    pub fn row(&mut self, (x, w): (usize, usize), y: usize, spans: &[Span]) {
+        self.put(x, y, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
+        self.end = x + w - 2;
+        self.spans(x + 2, y, spans);
+        self.end = self.w;
     }
+
+    /// A line of the frame with text at its left and at its right. The right one goes first when both do not fit.
+    pub fn across(&mut self, (x, w): (usize, usize), y: usize, start: char, left: &[Span], right: &[Span], end: char) {
+        let left = fit(left.to_vec(), w - 4);
+        self.put(x, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(w - 2)));
+        let after = self.spans(x + 2, y, &left);
+        let long = width(&flat(right)) + 2;
+        if long > 2 && after + long < x + w - 1 {
+            let x = self.put(x + w - 2 - long, y, Ink::Text, " ");
+            let x = self.spans(x, y, right);
+            self.put(x, y, Ink::Text, " ");
+        }
+    }
+}
+
+impl Canvas {
+    /// Its lines one below the other, for a terminal that scrolls.
+    fn printed(&self) -> String {
+        let mut out = String::new();
+        for y in 0..self.h {
+            let mut style = (None, None);
+            for cell in &self.cells[y * self.w..(y + 1) * self.w] {
+                if style != (cell.colour, cell.ground) {
+                    style = (cell.colour, cell.ground);
+                    out += "\x1b[0m";
+                    out += &sgr(cell.colour, cell.ground);
+                }
+                out += &cell.text;
+            }
+            out += if style == (None, None) { "\n" } else { "\x1b[0m\n" };
+        }
+        out
+    }
+}
+
+/// What makes a terminal write in these colours.
+pub fn sgr(colour: Option<Rgb>, ground: Option<Rgb>) -> String {
+    let one = |which, c: Option<Rgb>| c.map_or(String::new(), |(r, g, b)| format!("\x1b[{which};2;{r};{g};{b}m"));
+    one(38, colour) + &one(48, ground)
 }
 
 /// The colour of the text and of the ground at a place.
@@ -281,6 +351,11 @@ pub fn table(rows: Vec<Vec<Vec<Span>>>, right: &[usize], give: &[usize], room: O
     rows.into_iter().map(line).collect()
 }
 
+/// The same as the lines of a frame that is printed.
+pub fn rows(rows: Vec<Vec<Vec<Span>>>, right: &[usize], give: &[usize], to: To) -> Vec<Line> {
+    table(rows, right, give, to.room()).into_iter().map(Line::Row).collect()
+}
+
 pub fn flat(spans: &[Span]) -> String {
     spans.iter().map(|s| s.1.as_str()).collect()
 }
@@ -318,10 +393,9 @@ pub fn middle(text: &str, room: usize) -> String {
 
 /// Text in lines that fit. A word that is longer than a line goes on in the next one.
 pub fn wrapped(text: &str, room: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
+    let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
-        let last = lines.last_mut().unwrap();
-        if !last.is_empty() && width(last) + 1 + width(word) <= room {
+        if let Some(last) = lines.last_mut().filter(|l| width(l) + 1 + width(word) <= room) {
             *last += " ";
             *last += word;
             continue;
@@ -330,11 +404,7 @@ pub fn wrapped(text: &str, room: usize) -> Vec<String> {
         while !rest.is_empty() {
             let part = start(rest.chars(), room.max(2));
             rest = &rest[part.len()..];
-            if lines.last().is_some_and(|l| !l.is_empty()) {
-                lines.push(part)
-            } else {
-                *lines.last_mut().unwrap() = part
-            }
+            lines.push(part);
         }
     }
     lines

@@ -99,6 +99,16 @@ def write(path, text="x\n"):
     path.write_text(text)
 
 
+def executable(path, text):
+    write(path, text)
+    path.chmod(0o755)
+
+
+def sleeper(d):
+    """A program that stands in this folder until it is killed."""
+    return subprocess.Popen(["/bin/sleep", "300"], cwd=d)
+
+
 def commit(d, name, text="x\n", message=None):
     write(d / name, text)
     git(d, "add", "-f", "--", name)

@@ -4,9 +4,12 @@
 use crate::effects::{self, Mode, No};
 use crate::facts::State;
 use crate::git::{self, Repo, Temp, Tree, git, line, read, text};
-use crate::look::{self, AMBER, DIM, Ink, Line, RED, To, plain, span};
-use crate::{Args, DAYS, Failure, complain, count, facts, failed, purge, purged_lines, refused, removed, repos, short};
-use serde::Serialize;
+use crate::look::{self, AMBER, DIM, Ink, Line, RED, Span, To, plain, span};
+use crate::{
+    Args, Failure, complain, count, facts, failed, purge_old, purged_lines, refused, remark, removed, repos, short,
+    word,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -23,7 +26,7 @@ const FETCH_LIMIT: Duration = Duration::from_secs(30);
 const FETCH: [&str; 5] = ["fetch", "--quiet", "--no-write-fetch-head", "--no-prune", "--no-prune-tags"];
 
 /// ADR-002 says what each one means.
-#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
     Updated,
@@ -45,7 +48,7 @@ impl Outcome {
 /// What happened, and more about it in words.
 pub type Answer = (Outcome, Option<String>);
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Update {
     pub repo: String,
     pub main: Option<String>,
@@ -160,21 +163,22 @@ fn reason(said: &str) -> String {
 /// Asks origin for its branches. None if that went well.
 fn fetch(repo: &Repo) -> Option<Answer> {
     catch_signals();
-    line(&mut git(&repo.dir, &["remote", "get-url", "origin"])).map_or(Some((Outcome::NoRemote, None)), |_| {
-        // A mirror takes the branches of origin in the place of the local ones, and commits would be lost.
-        let into = read(&mut git(&repo.dir, &["config", "--get-all", "remote.origin.fetch"])).unwrap_or_default();
-        let into = text(&into);
-        let into: Vec<&str> = into.lines().filter_map(|l| l.split_once(':')).map(|(_, to)| to).collect();
-        if into.is_empty() || into.iter().any(|to| to.starts_with("refs/heads/") || *to == "refs/*") {
-            let why = "remote.origin.fetch does not keep the branches of origin apart from the local ones";
-            return Some((Outcome::Blocked, Some(why.into())));
-        }
-        let mut c = effect(&repo.dir, &[&FETCH[..], &["--no-recurse-submodules", "origin"]].concat());
-        let failed = run(&mut c, Some(FETCH_LIMIT)).err()?;
-        // Whoever stops the program does not want it to go on with the last known state.
-        let result = if STOPPED.load(Ordering::Relaxed) { Outcome::Blocked } else { Outcome::Unreachable };
-        Some((result, Some(failed)))
-    })
+    if line(&mut git(&repo.dir, &["remote", "get-url", "origin"])).is_none() {
+        return Some((Outcome::NoRemote, None));
+    }
+    // A mirror takes the branches of origin in the place of the local ones, and commits would be lost.
+    let into = read(&mut git(&repo.dir, &["config", "--get-all", "remote.origin.fetch"])).unwrap_or_default();
+    let into = text(&into);
+    let into: Vec<&str> = into.lines().filter_map(|l| l.split_once(':')).map(|(_, to)| to).collect();
+    if into.is_empty() || into.iter().any(|to| to.starts_with("refs/heads/") || *to == "refs/*") {
+        let why = "remote.origin.fetch does not keep the branches of origin apart from the local ones";
+        return Some((Outcome::Blocked, Some(why.into())));
+    }
+    let mut c = effect(&repo.dir, &[&FETCH[..], &["--no-recurse-submodules", "origin"]].concat());
+    let failed = run(&mut c, Some(FETCH_LIMIT)).err()?;
+    // Whoever stops the program does not want it to go on with the last known state.
+    let result = if STOPPED.load(Ordering::Relaxed) { Outcome::Blocked } else { Outcome::Unreachable };
+    Some((result, Some(failed)))
 }
 
 /// Moves main to the last known main of origin and puts that together with how the fetch went. The repository is read
@@ -212,11 +216,6 @@ fn advance(common: &Path, repo: String, fetched: Option<Answer>) -> Update {
         }
     };
     answer(main, both)
-}
-
-/// Brings the local main up to date with origin.
-pub fn bring_up_to_date(repo: &Repo) -> Update {
-    advance(&repo.common, repo.path.to_string_lossy().into_owned(), fetch(repo))
 }
 
 /// Fast-forwards the local main to this commit, together with the checkout it is in. If anything is in the way, neither a
@@ -268,25 +267,28 @@ fn fast_forward(tree: &Tree, commit: &str) -> Result<(), String> {
     run(&mut effect(&tree.path, &merge), None)
 }
 
+/// One repository: its path, its main, how that went, and more about it.
+pub fn row(u: &Update) -> Vec<Vec<Span>> {
+    let ink = match u.result {
+        Outcome::Updated => Ink::Text,
+        Outcome::Diverged | Outcome::Blocked => AMBER,
+        Outcome::Unreachable => RED,
+        _ => DIM,
+    };
+    let main = span(Ink::Text, plain(u.main.as_deref().unwrap_or("-")));
+    let detail = span(DIM, plain(u.detail.as_deref().unwrap_or_default()));
+    vec![span(Ink::Glow, short(&u.repo)), main, span(ink, word(u.result)), detail]
+}
+
 pub fn update(args: &Args) -> Result<(), Failure> {
-    let all = git::parallel(&repos(args.repo.as_ref(), true)?, bring_up_to_date);
+    let all = git::parallel(&repos(args.repo.as_ref(), true)?, |r| {
+        advance(&r.common, r.path.to_string_lossy().into_owned(), fetch(r))
+    });
     let behind = all.iter().filter(|u| u.result.stops() || u.result == Outcome::Unreachable).count();
     let of = |n: usize| format!("{n} {}", if n == 1 { "repository" } else { "repositories" });
     if !args.json {
-        let row = |u: &Update| {
-            let ink = match u.result {
-                Outcome::Updated => Ink::Text,
-                Outcome::Diverged | Outcome::Blocked => AMBER,
-                Outcome::Unreachable => RED,
-                _ => DIM,
-            };
-            let main = span(Ink::Text, plain(u.main.as_deref().unwrap_or("-")));
-            let detail = span(DIM, plain(u.detail.as_deref().unwrap_or_default()));
-            vec![span(Ink::Glow, short(&u.repo)), main, span(ink, word(u.result)), detail]
-        };
-        let rows = look::table(all.iter().map(row).collect(), &[], &[0, 1, 3], To::Out.room());
         let mut lines = vec![Line::Title("update".into())];
-        lines.extend(rows.into_iter().map(Line::Row));
+        lines.extend(look::rows(all.iter().map(row).collect(), &[], &[0, 1, 3], To::Out));
         let moved = all.iter().filter(|u| u.result == Outcome::Updated).count();
         let mut foot = vec![(Ink::Glow, moved.to_string())];
         foot.push((DIM, format!(" of {} moved forward", of(all.len()))));
@@ -306,10 +308,6 @@ struct Updates<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: &'a Option<String>,
     repos: &'a [Update],
-}
-
-fn word(result: Outcome) -> String {
-    json!(result).as_str().unwrap_or_default().to_string()
 }
 
 #[derive(Serialize)]
@@ -469,7 +467,7 @@ pub fn land(args: &Args) -> Result<(), Failure> {
             let update = advance(common, String::new(), fetched);
             if update.result.stops() {
                 let why = update.detail.unwrap_or_default();
-                return Err(no(format!("main is {}: {why}", self::word(update.result)).into()));
+                return Err(no(format!("main is {}: {why}", crate::word(update.result)).into()));
             }
             None
         }
@@ -484,12 +482,8 @@ pub fn land(args: &Args) -> Result<(), Failure> {
             failure
         }
     })?;
-    if let Some(why) = &done.branch_stays {
-        look::line(To::Err, &span(DIM, plain(why)));
-    }
-    let (mut purged, mut errors) = (Vec::new(), Vec::new());
-    purge(repo, DAYS, false, &mut purged, &mut errors);
-    errors.iter().for_each(|e| complain(e));
+    done.branch_stays.iter().for_each(|why| remark(why));
+    let purged = purge_old(repo);
     if args.json {
         println!("{}", json!({ "commit": commit, "removed": done.trashed, "purged": purged }));
         return Ok(());
@@ -582,8 +576,7 @@ fn merge(repo: &Repo, branch: &str, tip: &str) -> Result<String, String> {
             let has = |hook: &&str| read(&mut effect(at, &["hook", "list", hook])).is_some_and(|l| !l.is_empty());
             let hooks: Vec<&str> = ["pre-merge-commit", "commit-msg"].into_iter().filter(has).collect();
             if !hooks.is_empty() {
-                let text = format!("not run for this merge: the {} hook", hooks.join(" hook and the "));
-                look::line(To::Err, &span(DIM, text));
+                remark(&format!("not run for this merge: the {} hook", hooks.join(" hook and the ")));
             }
             Ok(commit.to_string())
         }

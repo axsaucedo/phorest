@@ -1,12 +1,18 @@
 //! The screen: every worktree in one list. One thread reads the keys and draws, others find out what there is to know and
 //! tell it.
 
-use crate::facts::{self, Facts, State};
+use crate::effects::Trashed;
+use crate::facts::{self, Blocker, Changes, Facts, State};
 use crate::git;
-use crate::look::{self, AMBER, DIM, GREEN, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
-use crate::{Failure, age, count, failed, human, notes, progress, short};
+use crate::look::{self, AMBER, Canvas, DIM, GREEN, Ink, Line, RED, Span, flat, plain, span, width};
+use crate::mainline::{self, Outcome, Update};
+use crate::{
+    Cleaned, Failure, commit_row, count, failed, file_row, human, named_blocker, next_step, notes, progress, short,
+    trash_row, word,
+};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::{CStr, OsStr, OsString};
@@ -20,7 +26,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use std::{env, panic, process, thread};
 
 /// Where the screen is drawn. Not stdout, which gets only the chosen path.
@@ -107,8 +113,8 @@ enum Kind {
     Wait(usize),
     /// The name of a new worktree is typed.
     New(String),
-    /// The trash, a line for each: the ID, the name and the path. One of them is selected.
-    Trash(Vec<[String; 3]>, usize),
+    /// The trash, a line for each. One of them is selected.
+    Trash(Vec<Trashed>, usize),
     /// Runs the command on the thing with this name if the answer is `y`.
     Ask(What, String, Vec<OsString>),
 }
@@ -126,6 +132,11 @@ enum Part {
 impl Panel {
     fn new(kind: Kind, title: String, parts: Vec<Part>, foot: Vec<Span>) -> Panel {
         Panel { kind, title, parts, foot, top: 0, bar: Moving::at([0.0]), laid: (0, Vec::new()) }
+    }
+
+    /// Something to read, and nothing to choose.
+    fn text(title: String, parts: Vec<Part>) -> Panel {
+        Panel::new(Kind::Text, title, parts, keys(&[("esc", "closes")]))
     }
 
     /// Makes the lines for this room, and gives the width that they take.
@@ -165,7 +176,7 @@ impl<const N: usize> Moving<N> {
 
     fn go(&mut self, to: [f64; N]) {
         if to != self.to {
-            *self = Moving { from: self.now(), to, since: Instant::now() };
+            *self = Moving { from: self.now(false), to, since: Instant::now() };
         }
     }
 
@@ -174,8 +185,9 @@ impl<const N: usize> Moving<N> {
         self.from != self.to
     }
 
-    fn now(&mut self) -> [f64; N] {
-        if self.since.elapsed() >= look::MOVE {
+    /// `still` is for a screen where nothing moves.
+    fn now(&mut self, still: bool) -> [f64; N] {
+        if still || self.since.elapsed() >= look::MOVE {
             self.from = self.to;
         }
         let part = look::ease(self.since.elapsed().as_secs_f64() / look::MOVE.as_secs_f64());
@@ -217,7 +229,6 @@ struct Screen {
     /// Worktrees, finished ones, and bytes.
     counts: Moving<3>,
     start: Instant,
-    ph: bool,
     /// Without colour, and then nothing moves either.
     plain: bool,
 }
@@ -253,8 +264,7 @@ pub fn open() -> Result<(), Failure> {
         frame: Moving::at([0.0; 4]),
         counts: Moving::at([0.0; 3]),
         start: Instant::now(),
-        ph: look::in_ph(),
-        plain: env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+        plain: look::no_color(),
     };
     let (code, path) = screen.run(terminal, &news);
     give_back();
@@ -315,9 +325,8 @@ fn read(reading: usize, tell: Sender<News>) {
     let gate = GATE.read();
     let Ok((repos, unread)) = crate::read_repos(None, false) else { return };
     drop(gate);
-    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let trees: Vec<_> = trees.filter(|(_, t)| !t.main_checkout).enumerate().collect();
-    let row = |(_, (r, t)): &(usize, (&git::Repo, &git::Tree))| Row {
+    let trees: Vec<_> = crate::trees(&repos).filter(|(_, t)| !t.main_checkout).enumerate().collect();
+    let row = |(_, (r, t)): &(usize, crate::Found)| Row {
         repo: r.path.to_string_lossy().into_owned(),
         name: t.name.clone(),
         branch: t.branch.clone(),
@@ -341,7 +350,7 @@ fn read(reading: usize, tell: Sender<News>) {
     git::parallel(&trees, |(i, (_, t))| {
         let _gate = GATE.read();
         if wanted() {
-            let _ = tell.send(News::Size(reading, *i, facts::size_while(&t.path, wanted)));
+            let _ = tell.send(News::Size(reading, *i, facts::size(&t.path, wanted)));
         }
     });
     let _ = tell.send(News::Read(reading));
@@ -365,13 +374,9 @@ fn command(args: &[OsString]) -> Value {
     run().unwrap_or_else(|| json!({ "error": "wtt itself did not answer" }))
 }
 
-/// A text of the answer, made fit for the screen.
-fn text(v: &Value) -> String {
-    plain(v.as_str().unwrap_or_default())
-}
-
-fn list(v: &Value) -> &[Value] {
-    v.as_array().map_or(&[], Vec::as_slice)
+/// A part of the answer as the command had it.
+fn read_as<T: DeserializeOwned + Default>(v: &Value) -> T {
+    T::deserialize(v).unwrap_or_default()
 }
 
 /// Keys and what they do, for the foot of a panel or of the screen.
@@ -383,6 +388,11 @@ fn keys(all: &[(&str, &str)]) -> Vec<Span> {
     all.iter().enumerate().flat_map(one).collect()
 }
 
+/// What goes on, behind the mark that turns.
+fn working(what: &str) -> Vec<Span> {
+    look::mark("working").into_iter().chain([(DIM, format!(" {what}"))]).collect()
+}
+
 /// The foot of a question. Only the key that changes something has light.
 fn question(yes: &str) -> Vec<Span> {
     keys(&[("y", yes)]).into_iter().chain([(DIM, "  other keys do nothing".into())]).collect()
@@ -391,7 +401,7 @@ fn question(yes: &str) -> Vec<Span> {
 impl Screen {
     fn run(mut self, mut terminal: &File, news: &Receiver<News>) -> (i32, Option<PathBuf>) {
         self.read();
-        let (mut shown, mut stale) = (Canvas::new(0, 0, false), true);
+        let (mut shown, mut stale) = (Canvas::new(0, 0), true);
         loop {
             while let Ok(n) = news.try_recv() {
                 self.hear(n);
@@ -476,11 +486,7 @@ impl Screen {
                 }
             }
             News::Size(reading, i, size) if reading == wanted => self.rows[i].size = Some(size),
-            News::Read(reading) if reading == wanted => {
-                self.reading = false;
-                // Nothing here is known to panic, and the check of what the terminal is like after one needs one.
-                assert!(env::var_os("WTT_PANIC").is_none(), "WTT_PANIC is set");
-            }
+            News::Read(reading) if reading == wanted => self.reading = false,
             News::Answer(_, what, name, answer) if !what.only_reads() => {
                 self.doing = None;
                 self.done(what, &name, &answer);
@@ -493,7 +499,9 @@ impl Screen {
                 if matches!(self.panel, Some(Panel { kind: Kind::Wait(n), .. }) if n == number) {
                     self.panel = Some(match answer["error"].as_str() {
                         Some(e) => no(&name, e),
-                        None => shown(what, &name, &answer),
+                        None if what == What::Finished => finished(&read_as(&answer)),
+                        None if what == What::Trash => in_trash(read_as(&answer["trash"])),
+                        None => diff(&name, &read_as(&answer)),
                     });
                 }
             }
@@ -502,10 +510,9 @@ impl Screen {
     }
 
     /// Starts a command. Its answer comes as news, and to the panel with the number that this gives back.
-    fn start(&mut self, what: What, name: &str, args: &[&OsStr]) -> usize {
+    fn start(&mut self, what: What, name: String, args: Vec<OsString>) -> usize {
         self.asked += 1;
-        let (number, tell, name) = (self.asked, self.tell.clone(), name.to_string());
-        let args: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
+        let (number, tell) = (self.asked, self.tell.clone());
         thread::spawn(move || {
             // Which ones are finished is asked with a look at all programs, as before a removal.
             let answer = if what.only_reads() && what != What::Finished {
@@ -521,9 +528,9 @@ impl Screen {
     }
 
     /// Starts a command that changes something. Whoever reads the list stops for it.
-    fn change(&mut self, what: What, name: String, args: &[OsString]) {
+    fn change(&mut self, what: What, name: String, args: Vec<OsString>) {
         READING.fetch_add(1, Ordering::Relaxed);
-        self.start(what, &name, &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        self.start(what, name.clone(), args);
         self.doing = Some((what, name));
     }
 
@@ -531,15 +538,13 @@ impl Screen {
     fn done(&mut self, what: What, name: &str, answer: &Value) {
         if what == What::Update && answer["repos"].is_array() {
             self.end = self.after.take();
-            self.panel = Some(updated(list(&answer["repos"])));
+            self.panel = Some(updated(read_as(&answer["repos"])));
             return;
         }
         if let Some(why) = answer["error"].as_str() {
             self.after = None;
-            self.panel = Some(match list(&answer["blockers"]) {
-                [] => no(name, why),
-                blockers => stays(name, blockers),
-            });
+            let blockers: Vec<Blocker> = read_as(&answer["blockers"]);
+            self.panel = Some(if blockers.is_empty() { no(name, why) } else { stays(name, &blockers) });
             return;
         }
         self.end = self.after.take();
@@ -552,85 +557,73 @@ impl Screen {
                 said(name, if what == What::New { " is made, enter goes there" } else { " is back in its place" })
             }
             What::Land => said(name, " has landed and is in the trash, nothing is pushed"),
-            What::Clean => {
-                said(&count(list(&answer["removed"]).len(), "worktree"), " in the trash, t brings them back")
-            }
+            What::Clean => said(
+                &count(read_as::<Vec<Trashed>>(&answer["removed"]).len(), "worktree"),
+                " in the trash, t brings them back",
+            ),
             _ => Vec::new(),
         };
-        let notes: Vec<&str> = list(&answer["notes"]).iter().filter_map(Value::as_str).collect();
-        let notes =
-            notes.into_iter().map(|n| n.trim_start_matches("wtt: ")).filter(|n| !self.unread.iter().any(|u| u == n));
+        let notes: Vec<String> = read_as(&answer["notes"]);
+        let notes = notes.iter().map(|n| n.trim_start_matches("wtt: ")).filter(|n| !self.unread.iter().any(|u| u == n));
         let notes: Vec<Part> = notes.map(|n| Part::Text(Ink::Text, plain(n))).collect();
         if !notes.is_empty() {
             let parts = [Part::Row(self.message.clone())].into_iter().chain(notes).collect();
-            self.panel = Some(Panel::new(Kind::Text, "done, but".into(), parts, keys(&[("esc", "closes")])));
+            self.panel = Some(Panel::text("done, but".into(), parts));
         }
     }
 
     /// Opens a panel that asks before something changes.
-    fn ask(&mut self, what: What, name: &str, args: &[&OsStr], title: String, parts: Vec<Part>, yes: &str) {
-        let kind = Kind::Ask(what, name.into(), args.iter().map(|a| a.to_os_string()).collect());
-        self.panel = Some(Panel::new(kind, title, parts, question(yes)));
+    fn ask(&mut self, what: What, name: String, args: Vec<OsString>, title: String, parts: Vec<Part>, yes: &str) {
+        self.panel = Some(Panel::new(Kind::Ask(what, name, args), title, parts, question(yes)));
     }
 
     fn ask_remove(&mut self) {
         let Some(row) = self.row() else { return };
-        let (name, path) = (plain(&row.name), row.path.clone());
+        let (name, args) = (plain(&row.name), vec!["remove".into(), row.path.clone().into()]);
         let branch =
             row.branch.as_ref().map_or(String::new(), |b| format!(", and its branch {} goes with it", plain(b)));
         let mut parts = vec![
-            Part::Row(span(DIM, short(&path.to_string_lossy()))),
+            Part::Row(span(DIM, short(&row.path.to_string_lossy()))),
             Part::Text(Ink::Text, format!("It moves to the trash{branch}. For 14 days t brings both back.")),
         ];
-        let blockers = row.facts.as_ref().map(|f| json!(f.blockers)).unwrap_or_default();
-        parts.extend(in_the_way(list(&blockers)));
-        self.ask(
-            What::Remove,
-            &name,
-            &["remove".as_ref(), path.as_os_str()],
-            format!("remove {name}"),
-            parts,
-            "removes it",
-        );
+        parts.extend(in_the_way(row.facts.iter().flat_map(|f| &f.blockers)));
+        let title = format!("remove {name}");
+        self.ask(What::Remove, name, args, title, parts, "removes it");
     }
 
     fn ask_land(&mut self) {
         let Some(row) = self.row() else { return };
-        let (name, path) = (plain(&row.name), row.path.clone());
+        let (name, args) = (plain(&row.name), vec!["land".into(), row.path.clone().into()]);
+        let ahead = row.facts.as_ref().and_then(|f| f.ahead);
+        let ahead = ahead.map_or(String::new(), |n| format!(" with its {}", count(n as usize, "commit")));
         let branch = plain(row.branch.as_deref().unwrap_or("-"));
-        let ahead =
-            row.facts.as_ref().and_then(|f| f.ahead).map(|n| format!(" with its {}", count(n as usize, "commit")));
+        let merge = format!("Main is brought up to date, and a merge commit brings in {branch}{ahead}.");
         let mut parts = vec![
             Part::Row(span(DIM, short(&row.repo))),
-            Part::Text(
-                Ink::Text,
-                format!(
-                    "Main is brought up to date, and a merge commit brings in {branch}{}.",
-                    ahead.unwrap_or_default()
-                ),
-            ),
+            Part::Text(Ink::Text, merge),
             Part::Text(Ink::Text, "Then the worktree moves to the trash. Nothing is pushed.".into()),
         ];
         // The commits that only it has are what lands.
-        let blockers = row.facts.iter().flat_map(|f| &f.blockers).filter(|b| b.kind != "commits");
-        parts.extend(in_the_way(list(&json!(blockers.collect::<Vec<_>>()))));
-        self.ask(What::Land, &name, &["land".as_ref(), path.as_os_str()], format!("land {name}"), parts, "lands it");
+        parts.extend(in_the_way(row.facts.iter().flat_map(|f| &f.blockers).filter(|b| b.kind != "commits")));
+        let title = format!("land {name}");
+        self.ask(What::Land, name, args, title, parts, "lands it");
     }
 
-    fn ask_restore(&mut self, [id, name, path]: [String; 3]) {
+    fn ask_restore(&mut self, t: Trashed) {
+        let name = plain(&t.name());
         let parts = vec![
-            Part::Row(span(DIM, short(&path))),
+            Part::Row(span(DIM, short(&t.path))),
             Part::Text(Ink::Text, "It goes back there as it was, with its branch and its changes.".into()),
         ];
-        let title = format!("restore {name}");
-        self.ask(What::Restore, &name, &["restore".as_ref(), "--".as_ref(), id.as_ref()], title, parts, "restores it");
+        let (title, args) = (format!("restore {name}"), vec!["restore".into(), "--".into(), t.id.into()]);
+        self.ask(What::Restore, name, args, title, parts, "restores it");
     }
 
     /// Opens a panel that waits for the answer of a command.
-    fn wait(&mut self, what: What, name: &str, args: &[&OsStr]) {
-        let kind = Kind::Wait(self.start(what, name, args));
-        let reading = look::mark("working").into_iter().chain([(DIM, " reading".into())]).collect();
-        self.panel = Some(Panel::new(kind, name.into(), vec![Part::Row(reading)], keys(&[("esc", "closes")])));
+    fn wait(&mut self, what: What, name: String, args: Vec<OsString>) {
+        let kind = Kind::Wait(self.start(what, name.clone(), args));
+        let reading = vec![Part::Row(working("reading"))];
+        self.panel = Some(Panel::new(kind, name, reading, keys(&[("esc", "closes")])));
     }
 
     /// The rows that are shown, which are those that `wtt go` would find.
@@ -638,8 +631,7 @@ impl Screen {
         let part = self.filter.to_lowercase();
         let holds = |r: &Row| {
             let repo = r.repo.rsplit('/').next().unwrap_or_default();
-            let named = format!("{repo}/{}", r.name).to_lowercase().contains(&part);
-            named || r.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
+            crate::holds(repo, &r.name, r.branch.as_deref(), &part)
         };
         (0..self.rows.len()).filter(|&i| holds(&self.rows[i])).collect()
     }
@@ -697,19 +689,20 @@ impl Screen {
             KeyCode::Char('l') if self.idle() => self.ask_land(),
             KeyCode::Char('c') if self.idle() => {
                 READING.fetch_add(1, Ordering::Relaxed);
-                self.wait(What::Finished, "finished worktrees", &["clean".as_ref()]);
+                self.wait(What::Finished, "finished worktrees".into(), vec!["clean".into()]);
             }
             KeyCode::Char('u') if self.idle() => {
                 let text =
                     "Every repository is fetched and its main is fast-forwarded. Where that cannot be, main stays.";
                 let parts = vec![Part::Text(Ink::Text, text.into())];
-                self.ask(What::Update, "every main", &["update".as_ref()], "update main".into(), parts, "updates them");
+                let (name, args) = ("every main".into(), vec!["update".into()]);
+                self.ask(What::Update, name, args, "update main".into(), parts, "updates them");
             }
-            KeyCode::Char('t') => self.wait(What::Trash, "the trash", &["trash".as_ref()]),
+            KeyCode::Char('t') => self.wait(What::Trash, "the trash".into(), vec!["trash".into()]),
             KeyCode::Char('?') => self.panel = Some(help()),
             KeyCode::Char('d') => {
                 let Some((name, path)) = self.row().map(|r| (plain(&r.name), r.path.clone())) else { return };
-                self.wait(What::Diff, &name, &["diff".as_ref(), "--patch".as_ref(), path.as_os_str()]);
+                self.wait(What::Diff, name, vec!["diff".into(), "--patch".into(), path.into()]);
             }
             KeyCode::Char('q') if !control => self.end = Some((0, None)),
             _ => {}
@@ -726,14 +719,15 @@ impl Screen {
 
     fn panel_key(&mut self, key: KeyEvent) {
         let Some(panel) = &mut self.panel else { return };
-        if let Kind::Ask(what, name, args) = &panel.kind {
+        if let Kind::Ask(..) = panel.kind {
             let long = panel.laid.1.len() > self.page;
             let scrolls = matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::PageDown | KeyCode::PageUp);
             if !(long && scrolls) {
-                let yes = (key.code == KeyCode::Char('y')).then(|| (*what, name.clone(), args.clone()));
-                self.panel = None;
-                if let Some((what, name, args)) = yes.filter(|_| self.idle()) {
-                    self.change(what, name, &args);
+                if let Some(Kind::Ask(what, name, args)) = self.panel.take().map(|p| p.kind)
+                    && key.code == KeyCode::Char('y')
+                    && self.idle()
+                {
+                    self.change(what, name, args);
                 }
                 return;
             }
@@ -741,8 +735,8 @@ impl Screen {
         if let Kind::New(name) = &mut panel.kind {
             match key.code {
                 KeyCode::Enter if !name.is_empty() => {
-                    let name = name.clone();
-                    return self.ask_new(&name);
+                    let name = std::mem::take(name);
+                    return self.ask_new(name);
                 }
                 KeyCode::Esc => self.panel = None,
                 _ => {
@@ -757,7 +751,7 @@ impl Screen {
                 KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(all.len() - 1),
                 KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
                 KeyCode::Enter => {
-                    let one = all[*at].clone();
+                    let one = all.swap_remove(*at);
                     return self.ask_restore(one);
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
@@ -781,20 +775,20 @@ impl Screen {
     }
 
     /// The repository of the selected row. Without one it is that of the current folder, which the command knows.
-    fn ask_new(&mut self, name: &str) {
+    fn ask_new(&mut self, name: String) {
         let repo = self.row().map(|r| r.repo.clone());
+        let shown = plain(&name);
+        let start = format!("Main is brought up to date with origin first. The branch {shown} starts there.");
         let parts = vec![
             Part::Text(DIM, repo.as_ref().map_or("the repository of the current folder".into(), |r| short(r))),
-            Part::Text(
-                Ink::Text,
-                format!("Main is brought up to date with origin first. The branch {} starts there.", plain(name)),
-            ),
-            Part::Text(Ink::Text, format!("Its folder is .github/worktrees/{}", plain(name))),
+            Part::Text(Ink::Text, start),
+            Part::Text(Ink::Text, format!("Its folder is .github/worktrees/{shown}")),
         ];
-        let mut args = vec![OsStr::new("new")];
-        args.extend(repo.iter().flat_map(|r| [OsStr::new("--repo"), OsStr::new(r)]));
-        args.extend([OsStr::new("--"), OsStr::new(name)]);
-        self.ask(What::New, &plain(name), &args, format!("new worktree {}", plain(name)), parts, "makes it");
+        let mut args = vec!["new".into()];
+        args.extend(repo.into_iter().flat_map(|r| ["--repo".into(), r.into()]));
+        args.extend(["--".into(), name.into()]);
+        let title = format!("new worktree {shown}");
+        self.ask(What::New, shown, args, title, parts, "makes it");
     }
 
     /// Leaves for the selected worktree.
@@ -810,7 +804,7 @@ impl Screen {
 
     fn moves(&self) -> bool {
         let bars = self.bar.moves() || self.panel.as_ref().is_some_and(|p| p.bar.moves());
-        !self.plain && (bars || self.counts.moves() || self.frame.moves())
+        bars || self.counts.moves() || self.frame.moves()
     }
 
     /// Something on the screen turns, because it works.
@@ -826,7 +820,7 @@ impl Screen {
     }
 
     fn draw(&mut self, w: usize, h: usize) -> Canvas {
-        let mut c = Canvas::new(w, h, self.ph);
+        let mut c = Canvas::new(w, h);
         if w < 8 || h < 3 {
             // Nothing is drawn, so nothing is on its way either.
             (self.bar.from, self.counts.from, self.frame.from) = (self.bar.to, self.counts.to, self.frame.to);
@@ -853,7 +847,7 @@ impl Screen {
         let finished = self.rows.iter().filter(|r| r.facts.as_ref().is_some_and(|f| f.finished)).count();
         let bytes: u64 = self.rows.iter().filter_map(|r| r.size.flatten()).sum();
         self.counts.go([self.rows.len() as f64, finished as f64, bytes as f64]);
-        let [all, finished, bytes] = if self.plain { self.counts.to } else { self.counts.now() };
+        let [all, finished, bytes] = self.counts.now(self.plain);
         let some = (shown.len() < self.rows.len()).then(|| (Ink::Glow, shown.len().to_string()));
         let mut right: Vec<Span> = some.into_iter().flat_map(|n| [n, (DIM, " of ".into())]).collect();
         right.extend([
@@ -876,12 +870,10 @@ impl Screen {
 
         let rows = self.table(&shown, w - 4);
         for y in 0..body {
-            c.put(0, y + 1, Ink::Glow, "│");
-            c.put(w - 1, y + 1, Ink::Glow, "│");
-            match lines.get(self.top + y) {
-                Some(Err(repo)) => c.heading(y + 1, &short(repo)),
-                Some(Ok(n)) => _ = c.spans(2, y + 1, &rows[*n]),
-                None => {}
+            let line = lines.get(self.top + y);
+            c.row((0, w), y + 1, if let Some(Ok(n)) = line { &rows[*n] } else { &[] });
+            if let Some(Err(repo)) = line {
+                c.heading(y + 1, &short(repo));
             }
         }
         if shown.is_empty() {
@@ -900,31 +892,26 @@ impl Screen {
             } else {
                 self.bar.go(to)
             }
-            c.light(if self.plain { self.bar.to } else { self.bar.now() }[0], (0, w), 1, body);
+            c.light(self.bar.now(self.plain)[0], (0, w), 1, body);
         }
         if let (1.., Some(row)) = (detail, self.row()) {
-            let blockers = row.facts.as_ref().map(|f| names(list(&json!(f.blockers)))).unwrap_or_default();
+            let blockers = row.facts.as_ref().map(|f| names(&f.blockers)).unwrap_or_default();
             let name = span(Ink::Title, format!(" {} ", plain(&row.name)));
             c.across((0, w), h - 4, '├', &name, &[], '┤');
             let path = span(DIM, short(&row.path.to_string_lossy()));
             for (y, line) in [(h - 3, path), (h - 2, blockers)] {
-                c.put(0, y, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
-                c.spans(2, y, &look::fit(line, w - 4));
+                c.row((0, w), y, &look::fit(line, w - 4));
             }
         }
-        let right = if let Some((what, name)) = &self.doing {
-            let mut right = self.turned(look::mark("working").into_iter().collect());
-            right.push((DIM, format!(" {} {name}", what.doing())));
-            right
-        } else if self.reading {
-            let (known, all) = (self.known, self.rows.len());
-            let mut right = self.turned(look::mark("working").into_iter().collect());
-            let what = if known < all { format!(" reading {known} of {all}") } else { " reading sizes".into() };
-            right.push((DIM, what));
-            right
-        } else {
-            Vec::new()
+        let right = match &self.doing {
+            Some((what, name)) => working(&format!("{} {name}", what.doing())),
+            None if self.reading && self.known < self.rows.len() => {
+                working(&format!("reading {} of {}", self.known, self.rows.len()))
+            }
+            None if self.reading => working("reading sizes"),
+            None => Vec::new(),
         };
+        let right = self.turned(right);
         let left = if self.message.is_empty() {
             self.foot(w.saturating_sub(6 + width(&flat(&right))))
         } else {
@@ -980,7 +967,7 @@ impl Screen {
             self.frame = Moving::at([to[0] + to[2] * 0.2, to[1] + to[3] * 0.3, to[2] * 0.6, to[3] * 0.4]);
         }
         self.frame.go(to);
-        let [x, y, w, h] = if self.plain { to } else { self.frame.now() }.map(|n| n.round() as usize);
+        let [x, y, w, h] = self.frame.now(self.plain).map(|n| n.round() as usize);
         let (w, h) = (w.max(6), h.max(2 + 2 * air));
 
         c.fade();
@@ -992,24 +979,21 @@ impl Screen {
         }
         panel.top = panel.top.min(lines.saturating_sub(body));
         c.across((x, w), y, '╭', &span(Ink::Title, format!(" {} ", panel.title)), &[], '╮');
-        for at in y + 1..y + h - 1 {
-            c.put(x, at, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
-        }
-        for (n, at) in (first..first + body).enumerate() {
-            c.end = x + w - 2;
-            match panel.laid.1.get(panel.top + n) {
-                Some(Line::Title(t)) => c.across((x, w), at, '├', &span(Ink::Title, format!(" {t} ")), &[], '┤'),
-                Some(Line::Row(r)) => _ = c.spans(x + 2, at, &self.turned(r.clone())),
-                None => {}
+        let shown = panel.laid.1.iter().skip(panel.top).take(body);
+        let blank = Line::Row(Vec::new());
+        let below = std::iter::repeat_n(&blank, air).chain(shown).chain(std::iter::repeat(&blank));
+        for (at, line) in (y + 1..y + h - 1).zip(below) {
+            match line {
+                Line::Title(t) => c.across((x, w), at, '├', &span(Ink::Title, format!(" {t} ")), &[], '┤'),
+                Line::Row(r) => c.row((x, w), at, &self.turned(r.clone())),
             }
-            c.end = c.w;
         }
         if let Kind::New(name) = &panel.kind {
             c.cursor = Some(((x + 4 + width(&plain(name))).min(x + w - 3), first.min(c.h - 1)));
         }
         if let Some(at) = selected {
             panel.bar.go([(at - panel.top) as f64]);
-            c.light(if self.plain { panel.bar.to } else { panel.bar.now() }[0], (x, w), first, body);
+            c.light(panel.bar.now(self.plain)[0], (x, w), first, body);
         }
         if long && lines > body {
             c.thumb(x + w - 1, first, body, panel.top, lines);
@@ -1095,7 +1079,7 @@ const KEYS: [(&str, &str); 13] = [
 fn help() -> Panel {
     let row = |(key, what): &(&str, &str)| vec![span(Ink::Glow, *key), span(Ink::Text, *what)];
     let parts = vec![Part::Table(KEYS.iter().map(row).collect(), &[], &[1])];
-    Panel::new(Kind::Text, "keys".into(), parts, keys(&[("esc", "closes")]))
+    Panel::text("keys".into(), parts)
 }
 
 fn said(name: &str, what: &str) -> Vec<Span> {
@@ -1103,36 +1087,31 @@ fn said(name: &str, what: &str) -> Vec<Span> {
 }
 
 /// The panel of a refusal: each thing that is in the way.
-fn stays(name: &str, blockers: &[Value]) -> Panel {
+fn stays(name: &str, blockers: &[Blocker]) -> Panel {
     let mut parts = vec![Part::Text(Ink::Text, format!("{name} stays where it is."))];
     parts.extend(in_the_way(blockers));
-    Panel::new(Kind::Text, "not done".into(), parts, keys(&[("esc", "closes")]))
+    Panel::text("not done".into(), parts)
 }
 
 /// The blockers with their names, in one line.
-fn names(blockers: &[Value]) -> Vec<Span> {
-    let one = |b: &Value| {
-        let kind = text(&b["kind"]);
-        let names = list(&b["names"]).iter().map(|n| crate::named_blocker(&kind, n.as_str().unwrap_or_default()));
-        let names = names.take(20).collect::<Vec<_>>().join(", ");
-        [(AMBER, format!("{kind} ")), (Ink::Text, format!("{names}  "))]
+fn names(blockers: &[Blocker]) -> Vec<Span> {
+    let one = |b: &Blocker| {
+        let names: Vec<_> = b.names.iter().take(20).map(|n| named_blocker(&b.kind, n)).collect();
+        [(AMBER, format!("{} ", b.kind)), (Ink::Text, format!("{}  ", names.join(", ")))]
     };
     let all: Vec<Span> = blockers.iter().flat_map(one).collect();
     if all.is_empty() { span(DIM, "nothing is in the way of removing it") } else { all }
 }
 
 /// Each kind of blocker with all of its names, and with what to do about it.
-fn in_the_way(blockers: &[Value]) -> Vec<Part> {
+fn in_the_way<'a>(blockers: impl IntoIterator<Item = &'a Blocker>) -> Vec<Part> {
     let mut rows = Vec::new();
     for b in blockers {
-        let kind = text(&b["kind"]);
-        let names = list(&b["names"]).iter().map(|n| crate::named_blocker(&kind, n.as_str().unwrap_or_default()));
-        rows.extend(
-            names
-                .enumerate()
-                .map(|(i, n)| vec![span(AMBER, if i == 0 { kind.as_str() } else { "" }), span(Ink::Text, n)]),
-        );
-        let next = crate::next_step(&kind).trim_start_matches("; ");
+        for (i, name) in b.names.iter().enumerate() {
+            let kind = if i == 0 { b.kind.as_str() } else { "" };
+            rows.push(vec![span(AMBER, kind), span(Ink::Text, named_blocker(&b.kind, name))]);
+        }
+        let next = next_step(&b.kind);
         if !next.is_empty() {
             rows.push(vec![Vec::new(), span(DIM, next)]);
         }
@@ -1143,16 +1122,7 @@ fn in_the_way(blockers: &[Value]) -> Vec<Part> {
 /// Says why something is not done.
 fn no(name: &str, why: &str) -> Panel {
     let parts = vec![Part::Row(span(RED, "✕ not done")), Part::Text(Ink::Text, plain(why))];
-    Panel::new(Kind::Text, name.into(), parts, keys(&[("esc", "closes")]))
-}
-
-/// The panel with the answer of a command that only reads.
-fn shown(what: What, name: &str, answer: &Value) -> Panel {
-    match what {
-        What::Finished => finished(answer),
-        What::Trash => in_trash(list(&answer["trash"])),
-        _ => diff(name, answer),
-    }
+    Panel::text(name.into(), parts)
 }
 
 /// Asks for the name of a new worktree.
@@ -1163,102 +1133,67 @@ fn new(name: String) -> Panel {
 }
 
 /// How main is in each repository. Those that did not move for a reason stand first.
-fn updated(repos: &[Value]) -> Panel {
-    let ink = |result: &str| match result {
-        "diverged" | "blocked" => AMBER,
-        "unreachable" => RED,
-        "updated" => Ink::Text,
-        _ => DIM,
-    };
-    let row = |r: &Value| {
-        let result = text(&r["result"]);
-        let repo = short(r["repo"].as_str().unwrap_or_default());
-        vec![span(Ink::Glow, repo), span(ink(&result), result), span(DIM, text(&r["detail"]))]
-    };
-    let mut sorted: Vec<&Value> = repos.iter().collect();
-    let place = |r: &&Value| match text(&r["result"]).as_str() {
-        "diverged" | "blocked" | "unreachable" => 0,
-        "updated" => 1,
+fn updated(mut repos: Vec<Update>) -> Panel {
+    repos.sort_by_key(|u| match u.result {
+        Outcome::Diverged | Outcome::Blocked | Outcome::Unreachable => 0,
+        Outcome::Updated => 1,
         _ => 2,
-    };
-    sorted.sort_by_key(place);
-    let moved = repos.iter().filter(|r| r["result"] == "updated").count();
-    let table = Part::Table(sorted.into_iter().map(row).collect(), &[], &[0, 2]);
+    });
+    let moved = repos.iter().filter(|u| u.result == Outcome::Updated).count();
     let title = format!("main moved in {moved} of {}", repos.len());
-    Panel::new(Kind::Text, title, vec![table], keys(&[("esc", "closes")]))
+    let row = |u: &Update| {
+        let mut row = mainline::row(u);
+        row.remove(1); // the name of main, which there is no room for
+        row
+    };
+    Panel::text(title, vec![Part::Table(repos.iter().map(row).collect(), &[], &[0, 2])])
 }
 
 /// What a clean-up would take, and what it would leave although it is finished.
-fn finished(answer: &Value) -> Panel {
-    let (go, stay) = (list(&answer["finished"]), list(&answer["kept"]));
-    let row = |w: &Value, why: String, ink| {
-        let repo = w["repo"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default();
-        vec![span(Ink::Glow, text(&w["name"])), span(DIM, plain(repo)), span(GREEN, text(&w["state"])), span(ink, why)]
+fn finished(all: &Cleaned) -> Panel {
+    let (go, stay) = (&all.finished, &all.kept);
+    let row = |w: &Facts, why: String, ink| {
+        let repo = w.repo.rsplit('/').next().unwrap_or_default();
+        vec![span(Ink::Glow, plain(&w.name)), span(DIM, plain(repo)), span(GREEN, word(w.state)), span(ink, why)]
     };
-    let why = |w: &Value| {
-        let one = |b: &Value| match text(&b["kind"]) {
-            kind if kind == "recent" => kind,
-            kind => format!("{} {kind}", list(&b["names"]).len()),
-        };
-        list(&w["blockers"]).iter().map(one).collect::<Vec<_>>().join(", ")
+    let why = |w: &Facts| {
+        let one =
+            |b: &Blocker| if b.kind == "recent" { b.kind.clone() } else { format!("{} {}", b.names.len(), b.kind) };
+        w.blockers.iter().map(one).collect::<Vec<_>>().join(", ")
     };
     let mut rows: Vec<_> = go.iter().map(|w| row(w, "goes to the trash".into(), Ink::Text)).collect();
     rows.extend(stay.iter().map(|w| row(w, format!("stays: {}", why(w)), AMBER)));
     let table = Part::Table(rows, &[], &[0, 1, 3]);
     if go.is_empty() {
         let none = Part::Row(span(Ink::Text, "nothing can go"));
-        return Panel::new(Kind::Text, "clean up".into(), vec![none, table], keys(&[("esc", "closes")]));
+        return Panel::text("clean up".into(), vec![none, table]);
     }
     let title = format!("clean up {}", count(go.len(), "worktree"));
     let kind = Kind::Ask(What::Clean, count(go.len(), "worktree"), vec!["clean".into(), "--yes".into()]);
     Panel::new(kind, title, vec![table], question("removes them"))
 }
 
-fn in_trash(all: &[Value]) -> Panel {
-    let close = ("esc", "closes");
+fn in_trash(all: Vec<Trashed>) -> Panel {
     if all.is_empty() {
-        let empty = Part::Row(span(Ink::Text, "the trash is empty"));
-        return Panel::new(Kind::Text, "trash".into(), vec![empty], keys(&[close]));
+        return Panel::text("trash".into(), vec![Part::Row(span(Ink::Text, "the trash is empty"))]);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let name = |t: &Value| {
-        let path = t["path"].as_str().unwrap_or_default();
-        let inside = path.strip_prefix(&format!("{}/.github/worktrees/", t["repo"].as_str().unwrap_or_default()));
-        inside.or(path.rsplit('/').next()).unwrap_or_default().to_string()
-    };
-    let row = |t: &Value| {
-        vec![
-            span(Ink::Glow, plain(&name(t))),
-            span(Ink::Text, t["branch"].as_str().map_or("-".into(), plain)),
-            span(DIM, t["time"].as_i64().map_or("?".into(), |then| age(now - then))),
-            span(Ink::Text, t["size"].as_u64().map_or("?".into(), human)),
-            span(DIM, short(t["path"].as_str().unwrap_or_default())),
-        ]
-    };
-    let one = |t: &Value| [t["id"].as_str().unwrap_or_default().into(), name(t), text(&t["path"])];
-    let bytes = all.iter().filter_map(|t| t["size"].as_u64()).sum();
+    let bytes = all.iter().filter_map(|t| t.size).sum();
     let title = format!("trash: {}, {}", count(all.len(), "worktree"), human(bytes));
-    let table = Part::Table(all.iter().map(row).collect(), &[2, 3], &[0, 1, 4]);
-    Panel::new(Kind::Trash(all.iter().map(one).collect(), 0), title, vec![table], keys(&[("enter", "restores"), close]))
+    let rows = all.iter().map(|t| trash_row(t, &t.name())).collect();
+    let foot = keys(&[("enter", "restores"), ("esc", "closes")]);
+    Panel::new(Kind::Trash(all, 0), title, vec![Part::Table(rows, &[2, 3], &[0, 1, 4])], foot)
 }
 
-/// What a worktree has changed: its commits, its files and the text. Added is plain and deleted is dim, since green and red
-/// mean finished and error.
-fn diff(name: &str, answer: &Value) -> Panel {
-    let (commits, files) = (list(&answer["commits"]), list(&answer["files"]));
-    let commit = |c: &Value| vec![span(DIM, &text(&c["commit"])[..10]), span(Ink::Text, text(&c["subject"]))];
-    let mut parts = vec![Part::Table(commits.iter().map(commit).collect(), &[], &[1])];
-    let number = |sign, n: &Value| n.as_u64().map_or(String::new(), |n| format!("{sign}{n}"));
-    let file = |f: &Value| {
-        let numbers = [span(Ink::Text, number('+', &f["added"])), span(DIM, number('-', &f["deleted"]))];
-        let [added, deleted] = numbers;
-        vec![span(DIM, text(&f["status"])), added, deleted, span(Ink::Glow, text(&f["path"]))]
-    };
-    let sum = |key: &str| files.iter().filter_map(|f| f[key].as_u64()).sum::<u64>();
-    parts.push(Part::Title(format!("{} +{} -{}", count(files.len(), "file"), sum("added"), sum("deleted"))));
-    parts.push(Part::Table(files.iter().map(file).collect(), &[1, 2], &[3]));
+/// What a worktree has changed: its commits, its files and the text.
+fn diff(name: &str, all: &Changes) -> Panel {
+    let (added, deleted) = all.lines();
+    let mut parts = vec![
+        Part::Table(all.commits.iter().map(commit_row).collect(), &[], &[1]),
+        Part::Title(format!("{} +{added} -{deleted}", count(all.files.len(), "file"))),
+        Part::Table(all.files.iter().map(file_row).collect(), &[1, 2], &[3]),
+    ];
     let mut head = false;
-    for line in answer["patch"].as_str().unwrap_or_default().lines() {
+    for line in all.patch.iter().flat_map(|p| p.lines()) {
         if let Some(names) = line.strip_prefix("diff --git ") {
             head = true;
             parts.push(Part::Title(plain(names.rsplit_once(" b/").map_or(names, |n| n.1))));
@@ -1276,104 +1211,25 @@ fn diff(name: &str, answer: &Value) -> Panel {
         // Of two pieces, so that it loses its end and not its middle where it is cut.
         parts.push(Part::Row(vec![(ink, plain(&line.replace('\t', "    "))), (ink, String::new())]));
     }
-    let base = text(&answer["base"]);
-    let title = format!("{name}: {} since {}", count(commits.len(), "commit"), &base[..base.len().min(10)]);
-    Panel::new(Kind::Text, title, parts, keys(&[("esc", "closes")]))
+    let title = format!("{name}: {} since {:.10}", count(all.commits.len(), "commit"), all.base);
+    Panel::text(title, parts)
 }
 
 /// Changes a line of text as this key says.
 fn typed(text: &mut String, key: KeyEvent) {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            text.truncate(text.trim_end().rfind(' ').map_or(0, |i| i + 1));
-        }
-        KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => _ = text.pop(),
+        KeyCode::Char('u') if control => text.clear(),
+        KeyCode::Char('w') if control => text.truncate(text.trim_end().rfind(' ').map_or(0, |i| i + 1)),
+        KeyCode::Char('h') if control => _ = text.pop(),
         KeyCode::Backspace => _ = text.pop(),
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+        KeyCode::Char(c) if !control => text.push(c),
         _ => {}
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct Cell {
-    /// Empty for the right half of a wide letter.
-    text: String,
-    colour: Option<Rgb>,
-    ground: Option<Rgb>,
-    bold: bool,
-}
-
-/// What the terminal shall show.
-struct Canvas {
-    w: usize,
-    h: usize,
-    ph: bool,
-    cells: Vec<Cell>,
-    /// The column where text ends.
-    end: usize,
-    /// Where one types.
-    cursor: Option<(usize, usize)>,
-}
-
+/// What only the screen does with a canvas.
 impl Canvas {
-    fn new(w: usize, h: usize, ph: bool) -> Canvas {
-        let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
-        Canvas { w, h, ph, end: w, cells: vec![blank; w * h], cursor: None }
-    }
-
-    /// Writes text from this place on, as far as the line goes, and gives the place after it.
-    fn put(&mut self, mut x: usize, y: usize, ink: Ink, text: &str) -> usize {
-        for letter in text.chars() {
-            let wide = width(letter.encode_utf8(&mut [0; 4]));
-            if y >= self.h || x + wide > self.end {
-                break;
-            }
-            let at = y * self.w + x;
-            if wide == 0 {
-                // An accent belongs to the letter before it.
-                if x > 0 {
-                    let half = x > 1 && self.cells[at - 1].text.is_empty();
-                    self.cells[at - 1 - half as usize].text.push(letter);
-                }
-                continue;
-            }
-            // Half of a wide letter cannot stay.
-            if self.cells[at].text.is_empty() && x > 0 {
-                self.cells[at - 1].text = " ".into();
-            }
-            if x + wide < self.w && self.cells[at + wide].text.is_empty() {
-                self.cells[at + wide].text = " ".into();
-            }
-            let (colour, ground) = look::colours(self.ph, ink, x, y);
-            let bold = ink == Ink::Title;
-            self.cells[at] = Cell { text: letter.into(), colour, ground, bold };
-            if wide == 2 {
-                self.cells[at + 1] = Cell { text: String::new(), colour, ground, bold };
-            }
-            x += wide;
-        }
-        x
-    }
-
-    fn spans(&mut self, x: usize, y: usize, spans: &[Span]) -> usize {
-        spans.iter().fold(x, |x, (ink, text)| self.put(x, y, *ink, text))
-    }
-
-    /// A line of the frame with text at its left and at its right. The right one goes first when both do not fit.
-    fn across(&mut self, (x, w): (usize, usize), y: usize, start: char, left: &[Span], right: &[Span], end: char) {
-        self.end = self.w;
-        let left = look::fit(left.to_vec(), w - 4);
-        self.put(x, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(w - 2)));
-        let after = self.spans(x + 2, y, &left);
-        let long = width(&flat(right)) + 2;
-        if long > 2 && after + long < x + w - 1 {
-            let x = self.put(x + w - 2 - long, y, Ink::Text, " ");
-            let x = self.spans(x, y, right);
-            self.put(x, y, Ink::Text, " ");
-        }
-    }
-
     /// Takes the light off everything, since a panel stands before it.
     fn fade(&mut self) {
         for c in &mut self.cells {
@@ -1444,12 +1300,7 @@ impl Canvas {
             if !plain && style != (cell.colour, cell.ground, cell.bold) {
                 style = (cell.colour, cell.ground, cell.bold);
                 out += if cell.bold { "\x1b[0;1m" } else { "\x1b[0m" };
-                if let Some((r, g, b)) = cell.colour {
-                    out += &format!("\x1b[38;2;{r};{g};{b}m");
-                }
-                if let Some((r, g, b)) = cell.ground {
-                    out += &format!("\x1b[48;2;{r};{g};{b}m");
-                }
+                out += &look::sgr(cell.colour, cell.ground);
             }
             out += &cell.text;
             // A terminal may have its own mind about how wide an unusual letter is, so the next one gets its place.

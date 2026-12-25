@@ -11,14 +11,13 @@ use effects::{Mode, No, Trashed};
 use facts::{Blocker, Facts, State};
 use git::{Repo, Tree};
 use look::{AMBER, DIM, Ink, Line, Span, To, plain, span};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
 const USAGE: [(&str, &str); 13] = [
@@ -40,7 +39,7 @@ const USAGE: [(&str, &str); 13] = [
 fn print_usage(to: To) {
     let rows = USAGE.iter().map(|(c, what)| vec![span(Ink::Glow, *c), span(Ink::Text, *what)]).collect();
     let mut lines = vec![Line::Title("usage: wtt COMMAND [--json]".into())];
-    lines.extend(look::table(rows, &[], &[1], to.room()).into_iter().map(Line::Row));
+    lines.extend(look::rows(rows, &[], &[1], to));
     look::panel(to, lines, span(DIM, "wtt alone opens the screen. It looks in WTT_ROOT, or in ~/Programming"));
 }
 
@@ -108,6 +107,11 @@ fn main() {
 /// Red is for this alone: something went wrong.
 fn complain(text: &str) {
     look::line(To::Err, &[(look::RED, "wtt: ".to_string()), (Ink::Text, text.to_string())]);
+}
+
+/// Something to know that is not an error.
+fn remark(text: &str) {
+    look::line(To::Err, &span(DIM, plain(text)));
 }
 
 type Command = fn(&Args) -> Result<(), Failure>;
@@ -212,9 +216,16 @@ fn read_repos(only: Option<&PathBuf>, all: bool) -> Result<(Vec<Repo>, Vec<Strin
     Ok((repos, unread))
 }
 
+/// A worktree and the repository that it belongs to.
+type Found<'a> = (&'a Repo, &'a Tree);
+
+fn trees(repos: &[Repo]) -> impl Iterator<Item = Found<'_>> {
+    repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)))
+}
+
 /// The paths of all linked worktrees.
 fn registered(repos: &[Repo]) -> Vec<&Path> {
-    repos.iter().flat_map(|r| &r.trees).filter(|t| !t.main_checkout).map(|t| t.path.as_path()).collect()
+    trees(repos).filter(|(_, t)| !t.main_checkout).map(|(_, t)| t.path.as_path()).collect()
 }
 
 #[derive(Serialize)]
@@ -227,12 +238,11 @@ fn list(args: &Args) -> Result<(), Failure> {
     // look like one of ours but like a program in the worktree.
     let programs = facts::programs();
     let repos = repos(args.repo.as_ref(), args.all)?;
-    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let trees: Vec<_> = trees.filter(|(_, t)| args.all || !t.main_checkout).collect();
+    let trees: Vec<_> = trees(&repos).filter(|(_, t)| args.all || !t.main_checkout).collect();
     let registered = registered(&repos);
     let worktrees = git::parallel(&trees, |(r, t)| {
         let mut f = facts::facts(r, t, &registered, programs.as_ref());
-        f.size = if args.size { facts::size(&t.path) } else { None };
+        f.size = if args.size { facts::size(&t.path, || true) } else { None };
         f
     });
     if args.json {
@@ -286,22 +296,25 @@ fn list_lines(all: &[&Facts], sizes: bool) -> Vec<Line> {
 
 /// How far a worktree is: its state, its age, and its commits against main.
 fn progress(w: &Facts) -> [Vec<Span>; 3] {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let number = |sign, n: Option<u64>| match n {
         Some(0) => (DIM, format!("{sign}0")),
         n => (Ink::Text, n.map_or("?".to_string(), |n| format!("{sign}{n}"))),
     };
-    let state = serde_json::to_value(w.state).ok().and_then(|s| Some(s.as_str()?.to_string())).unwrap_or_default();
     let ink = match w.state {
         State::Merged | State::Squashed => look::GREEN,
         State::Open | State::Main => Ink::Text,
         _ => DIM,
     };
     [
-        span(ink, state),
-        span(DIM, w.committed.map_or("?".into(), |c| age(now - c))),
+        span(ink, word(w.state)),
+        span(DIM, age(w.committed)),
         vec![number('+', w.ahead), (Ink::Text, " ".into()), number('-', w.behind)],
     ]
+}
+
+/// A state or a result by its name in the JSON.
+fn word(v: impl Serialize) -> String {
+    json!(v).as_str().unwrap_or_default().to_string()
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -324,7 +337,7 @@ fn notes(w: &Facts) -> Vec<Span> {
         if !out.is_empty() {
             out.push((DIM, ", ".into()));
         }
-        if let ("busy", Some(programs)) = (b.kind, &w.busy) {
+        if let ("busy", Some(programs)) = (&*b.kind, &w.busy) {
             out.push((AMBER, "busy:".into()));
             for p in programs {
                 out.extend([(Ink::Text, " ".to_string())]);
@@ -333,7 +346,7 @@ fn notes(w: &Facts) -> Vec<Span> {
             }
             continue;
         }
-        let text = match (b.kind, b.names.len()) {
+        let text = match (&*b.kind, b.names.len()) {
             ("commits", n) => format!("{} only here", count(n, "commit")),
             ("missing", _) => "missing".to_string(),
             ("other-disk", _) => "on another disk".to_string(),
@@ -347,8 +360,8 @@ fn notes(w: &Facts) -> Vec<Span> {
     out
 }
 
-/// How long ago, in the largest unit that fits.
-fn age(seconds: i64) -> String {
+/// How long ago that was, in the largest unit that fits.
+fn age(then: Option<i64>) -> String {
     const UNITS: [(i64, i64, &str); 6] = [
         (3600, 60, "m"),
         (86400, 3600, "h"),
@@ -357,6 +370,8 @@ fn age(seconds: i64) -> String {
         (365 * 86400, 30 * 86400, "mo"),
         (i64::MAX, 365 * 86400, "y"),
     ];
+    let Some(then) = then else { return "?".into() };
+    let seconds = effects::now() - then;
     if seconds < 60 {
         return "now".into();
     }
@@ -379,11 +394,10 @@ fn short(path: &str) -> String {
 }
 
 /// The worktrees that go by exactly this name, branch, REPO/NAME or path.
-fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
+fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<Found<'a>> {
     let (path, name) = (fs::canonicalize(word).ok(), word.to_string_lossy());
-    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
     let found: Vec<_> =
-        trees.filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect();
+        trees(repos).filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect();
     // A copy of a repository still lists the worktrees of the original, and they are not its own.
     let is_there = |path: &Path| found.iter().any(|(_, t)| t.path == path && t.admin.is_some());
     found.iter().copied().filter(|(_, t)| t.admin.is_some() || !is_there(&t.path)).collect()
@@ -394,7 +408,7 @@ fn named(repo: &Repo, tree: &Tree, name: &str) -> bool {
 }
 
 /// The one that was found, or a failure that lists what matched.
-fn only<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+fn only<'a>(found: &[Found<'a>], word: &OsStr) -> Result<Found<'a>, Failure> {
     let one = one(found, word)?;
     if one.1.admin.is_none() {
         let text = format!("the folder of {} is gone or holds something else", plain(&word.to_string_lossy()));
@@ -404,7 +418,7 @@ fn only<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &
 }
 
 /// The same, but its folder may be gone.
-fn one<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+fn one<'a>(found: &[Found<'a>], word: &OsStr) -> Result<Found<'a>, Failure> {
     let word = plain(&word.to_string_lossy());
     let paths: Vec<_> = found.iter().map(|(_, t)| t.path.to_string_lossy()).collect();
     let text = match found {
@@ -415,21 +429,21 @@ fn one<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'
     Err(Failure(1, text, json!({ "matches": paths })))
 }
 
+/// Is this part, which is in small letters, in REPO/NAME or in the branch?
+fn holds(repo: &str, name: &str, branch: Option<&str>, part: &str) -> bool {
+    let has = |text: &str| text.to_lowercase().contains(part);
+    has(&format!("{repo}/{name}")) || branch.is_some_and(has)
+}
+
 fn go(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
-    let all = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let mut found: Vec<_> = all.filter(|(r, t)| named(r, t, &word.to_string_lossy())).collect();
+    let mut found: Vec<_> = trees(&repos).filter(|(r, t)| named(r, t, &word.to_string_lossy())).collect();
     // A part finds linked worktrees first: the name of a main checkout is also in REPO/NAME of all of its worktrees.
     let part = word.to_string_lossy().to_lowercase();
     for main_checkout in [false, true] {
         if found.is_empty() {
-            let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-            let holds = |r: &Repo, t: &Tree| {
-                let named = format!("{}/{}", r.name(), t.name).to_lowercase().contains(&part);
-                named || t.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
-            };
-            let live = trees.filter(|(_, t)| t.main_checkout == main_checkout && t.admin.is_some());
-            found = live.filter(|(r, t)| holds(r, t)).collect();
+            let live = trees(&repos).filter(|(_, t)| t.main_checkout == main_checkout && t.admin.is_some());
+            found = live.filter(|(r, t)| holds(&r.name(), &t.name, t.branch.as_deref(), &part)).collect();
         }
     }
     let path = &only(&found, word)?.1.path;
@@ -467,6 +481,17 @@ fn shell(args: &Args) -> Result<(), Failure> {
     Ok(())
 }
 
+fn commit_row(c: &facts::Commit) -> Vec<Vec<Span>> {
+    vec![span(DIM, &c.commit[..10]), span(Ink::Text, plain(&c.subject))]
+}
+
+/// Added is plain and deleted is dim: green and red mean finished and error, and nothing else.
+fn file_row(f: &facts::File) -> Vec<Vec<Span>> {
+    let number = |sign, n: Option<u64>| n.map_or(String::new(), |n| format!("{sign}{n}"));
+    let (added, deleted) = (span(Ink::Text, number('+', f.added)), span(DIM, number('-', f.deleted)));
+    vec![span(DIM, f.status.to_string()), added, deleted, span(Ink::Glow, plain(&f.path))]
+}
+
 fn diff(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
     let (repo, tree) = only(&exact(&repos, word), word)?;
@@ -478,21 +503,12 @@ fn diff(args: &Args) -> Result<(), Failure> {
     }
     let since = format!("{} since {}", count(changes.commits.len(), "commit"), &changes.base[..10]);
     let mut lines = vec![Line::Title(plain(&format!("{}/{}: {since}", repo.name(), tree.name)))];
-    let commits = changes.commits.iter().map(|c| vec![span(DIM, &c.commit[..10]), span(Ink::Text, plain(&c.subject))]);
-    lines.extend(look::table(commits.collect(), &[], &[1], To::Out.room()).into_iter().map(Line::Row));
+    lines.extend(look::rows(changes.commits.iter().map(commit_row).collect(), &[], &[1], To::Out));
     lines.push(Line::Title(format!("{} changed", count(changes.files.len(), "file"))));
-    let number = |sign, n: Option<u64>| n.map_or(String::new(), |n| format!("{sign}{n}"));
-    // Added is plain and deleted is dim: green and red mean finished and error, and nothing else.
-    let file = |f: &facts::File| {
-        let status = span(DIM, f.status.to_string());
-        let (added, deleted) = (span(Ink::Text, number('+', f.added)), span(DIM, number('-', f.deleted)));
-        vec![status, added, deleted, span(Ink::Glow, plain(&f.path))]
-    };
-    let files = look::table(changes.files.iter().map(file).collect(), &[1, 2], &[3], To::Out.room());
-    lines.extend(files.into_iter().map(Line::Row));
-    let sum = |n: fn(&facts::File) -> Option<u64>| changes.files.iter().filter_map(n).sum::<u64>();
-    let foot = [(Ink::Glow, format!("+{}", sum(|f| f.added))), (DIM, format!(" -{} lines", sum(|f| f.deleted)))];
-    look::panel(To::Out, lines, foot.to_vec());
+    lines.extend(look::rows(changes.files.iter().map(file_row).collect(), &[1, 2], &[3], To::Out));
+    let (added, deleted) = changes.lines();
+    let foot = vec![(Ink::Glow, format!("+{added}")), (DIM, format!(" -{deleted} lines"))];
+    look::panel(To::Out, lines, foot);
     let Some(patch) = &changes.patch else { return Ok(()) };
     if !To::Out.styled() {
         print!("\n{patch}");
@@ -513,11 +529,11 @@ fn diff(args: &Args) -> Result<(), Failure> {
 }
 
 /// Those in the trash that had this name, branch, REPO/NAME or path.
-fn held<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
+fn held<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<Found<'a>> {
     let (path, name) = (std::path::absolute(word).ok(), word.to_string_lossy());
     let is = |r: &Repo, t: &Tree| {
         t.note.as_ref().filter(|n| !n.path.is_empty()).is_some_and(|n| {
-            let was = r.name_of(Path::new(&n.path));
+            let was = git::name_of(&r.path, Path::new(&n.path));
             was == name
                 || n.branch.as_deref() == Some(&name)
                 || format!("{}/{was}", r.name()) == name
@@ -545,7 +561,7 @@ fn id_of(tree: &Tree) -> String {
 
 /// The one that this word means. A removal that was cut off after the move is ended, one that came to its end is not begun
 /// again.
-fn to_remove<'a>(repos: &'a [Repo], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+fn to_remove<'a>(repos: &'a [Repo], word: &OsStr) -> Result<Found<'a>, Failure> {
     let mut found = exact(repos, word);
     if found.is_empty() {
         let held = held(repos, word);
@@ -571,7 +587,10 @@ fn refused(no: No, text: &str, force: bool, json: bool) -> Failure {
         look::panel(To::Err, lines, number_of(blockers.len(), "reason"));
         return failed(text);
     }
-    let why = reasons(&blockers, force).into_iter().map(|(kind, names, next)| format!(". {kind}: {names}{next}"));
+    let why = reasons(&blockers, force).into_iter().map(|(kind, names, next)| {
+        let next = if next.is_empty() { String::new() } else { format!("; {next}") };
+        format!(". {kind}: {names}{next}")
+    });
     Failure(1, text.to_string() + &why.collect::<String>(), json!({ "blockers": blockers }))
 }
 
@@ -588,12 +607,8 @@ fn remove(args: &Args) -> Result<(), Failure> {
         effects::against(facts, tree, mode).map_err(refused)?;
     }
     let done = effects::remove(&repo.common, &tree.path, &registered, mode).map_err(refused)?;
-    if let Some(why) = &done.branch_stays {
-        look::line(To::Err, &span(DIM, plain(why)));
-    }
-    let (mut purged, mut errors) = (Vec::new(), Vec::new());
-    purge(repo, DAYS, false, &mut purged, &mut errors);
-    errors.iter().for_each(|e| complain(e));
+    done.branch_stays.iter().for_each(|why| remark(why));
+    let purged = purge_old(repo);
     if args.json {
         println!("{}", json!({ "removed": done.trashed, "forced": done.forced, "purged": purged }));
         return Ok(());
@@ -616,7 +631,9 @@ fn trash(args: &Args) -> Result<(), Failure> {
     if args.purge {
         repos.retain(|r| !r.trash.is_empty());
         for r in &repos {
-            purge(r, args.days.unwrap_or(DAYS), true, &mut purged, &mut errors);
+            let (gone, failed) = purge(r, args.days.unwrap_or(DAYS), true);
+            purged.extend(gone);
+            errors.extend(failed);
         }
         repos = self::repos(None, false)?;
     }
@@ -629,20 +646,9 @@ fn trash(args: &Args) -> Result<(), Failure> {
     if args.json {
         return Err(failure);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let row = |t: &Trashed| {
-        vec![
-            span(Ink::Glow, plain(&t.id)),
-            span(Ink::Text, plain(t.branch.as_deref().unwrap_or("-"))),
-            span(DIM, t.time.map_or("?".into(), |then| age(now - then))),
-            span(Ink::Text, t.size.map_or("?".into(), human)),
-            span(DIM, short(&t.path)),
-        ]
-    };
     let mut lines = purged_lines(&purged);
     lines.push(Line::Title("the trash".into()));
-    let rows = look::table(trash.iter().map(row).collect(), &[2, 3], &[1, 4], To::Out.room());
-    lines.extend(rows.into_iter().map(Line::Row));
+    lines.extend(look::rows(trash.iter().map(|t| trash_row(t, &t.id)).collect(), &[2, 3], &[1, 4], To::Out));
     let mut foot = number_of(trash.len(), "worktree");
     let total = trash.iter().filter_map(|t| t.size).sum();
     foot.extend([
@@ -654,17 +660,33 @@ fn trash(args: &Args) -> Result<(), Failure> {
     if errors.is_empty() { Ok(()) } else { Err(failure) }
 }
 
+/// One in the trash behind its ID or its name.
+fn trash_row(t: &Trashed, first: &str) -> Vec<Vec<Span>> {
+    vec![
+        span(Ink::Glow, plain(first)),
+        span(Ink::Text, plain(t.branch.as_deref().unwrap_or("-"))),
+        span(DIM, age(t.time)),
+        span(Ink::Text, t.size.map_or("?".into(), human)),
+        span(DIM, short(&t.path)),
+    ]
+}
+
 /// How long the trash keeps a worktree.
 const DAYS: u64 = 14;
 
-fn purge(repo: &Repo, days: u64, sizes: bool, purged: &mut Vec<Trashed>, errors: &mut Vec<String>) {
+/// What is gone, and what could not be deleted.
+fn purge(repo: &Repo, days: u64, sizes: bool) -> (Vec<Trashed>, Vec<String>) {
     match effects::purge(&repo.common, days, sizes) {
-        Ok((gone, failed)) => {
-            purged.extend(gone);
-            errors.extend(failed.iter().map(|e| plain(e)));
-        }
-        Err(e) => errors.push(plain(&e)),
+        Ok((gone, failed)) => (gone, failed.iter().map(|e| plain(e)).collect()),
+        Err(e) => (Vec::new(), vec![plain(&e)]),
     }
+}
+
+/// The purge at the end of a command that has moved something to the trash of this repository.
+fn purge_old(repo: &Repo) -> Vec<Trashed> {
+    let (gone, failed) = purge(repo, DAYS, false);
+    failed.iter().for_each(|e| complain(e));
+    gone
 }
 
 fn purged_lines(purged: &[Trashed]) -> Vec<Line> {
@@ -672,7 +694,7 @@ fn purged_lines(purged: &[Trashed]) -> Vec<Line> {
     title.into_iter().chain(removed(purged)).collect()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct Cleaned {
     finished: Vec<Facts>,
     kept: Vec<Facts>,
@@ -684,9 +706,9 @@ fn clean(args: &Args) -> Result<(), Failure> {
     let programs = facts::programs();
     let repos = repos(None, false)?;
     let registered = registered(&repos);
-    let trees: Vec<_> = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t))).collect();
+    let trees: Vec<_> = trees(&repos).collect();
     let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered, programs.as_ref()));
-    let mut done = Cleaned { finished: vec![], kept: vec![], removed: vec![], purged: vec![] };
+    let mut done = Cleaned::default();
     let mut errors = Vec::new();
     let mut touched: Vec<&Repo> = Vec::new();
     for ((repo, tree), mut facts) in trees.into_iter().zip(all).filter(|(_, f)| f.finished) {
@@ -694,7 +716,7 @@ fn clean(args: &Args) -> Result<(), Failure> {
         if facts.blockers.is_empty() && args.yes {
             match effects::remove(&repo.common, &tree.path, &registered, Mode::Clean) {
                 Ok(r) => {
-                    r.branch_stays.iter().for_each(|why| look::line(To::Err, &span(DIM, plain(why))));
+                    r.branch_stays.iter().for_each(|why| remark(why));
                     done.removed.push(r.trashed);
                     if !touched.iter().any(|r| r.common == repo.common) {
                         touched.push(repo);
@@ -707,9 +729,7 @@ fn clean(args: &Args) -> Result<(), Failure> {
         }
         if facts.blockers.is_empty() { done.finished.push(facts) } else { done.kept.push(facts) }
     }
-    let mut unpurged = Vec::new();
-    touched.iter().for_each(|r| purge(r, DAYS, false, &mut done.purged, &mut unpurged));
-    unpurged.iter().for_each(|e| complain(e));
+    done.purged = touched.into_iter().flat_map(purge_old).collect();
     if args.json && errors.is_empty() {
         println!("{}", json!(done));
         return Ok(());
@@ -745,24 +765,24 @@ fn removed(all: &[Trashed]) -> Vec<Line> {
         let branch = plain(t.branch.as_deref().unwrap_or("-"));
         vec![span(Ink::Glow, plain(&t.id)), span(Ink::Text, branch), span(DIM, short(&t.path))]
     };
-    look::table(all.iter().map(row).collect(), &[], &[1, 2], To::Out.room()).into_iter().map(Line::Row).collect()
+    look::rows(all.iter().map(row).collect(), &[], &[1, 2], To::Out)
 }
 
 /// Each blocker with its names and with what to do about it.
-fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'static str)> {
+fn reasons(blockers: &[Blocker], force: bool) -> Vec<(String, String, &'static str)> {
     // --force is no way out while something else is in the way.
-    let force = force && blockers.iter().all(|b| facts::forceable(b.kind));
+    let force = force && blockers.iter().all(|b| facts::forceable(&b.kind));
     let one = |b: &Blocker| {
-        let name = |n: &String| named_blocker(b.kind, n);
+        let name = |n: &String| named_blocker(&b.kind, n);
         let mut names = b.names.iter().take(10).map(name).collect::<Vec<_>>().join(", ");
         if b.names.len() > 10 {
             names += &format!(" and {} more, which --json names", b.names.len() - 10);
         }
-        let next = match next_step(b.kind) {
-            "" if force => "; --force keeps it in the trash for 14 days",
+        let next = match next_step(&b.kind) {
+            "" if force => "--force keeps it in the trash for 14 days",
             next => next,
         };
-        (b.kind, names, next)
+        (b.kind.clone(), names, next)
     };
     blockers.iter().map(one).collect()
 }
@@ -781,27 +801,26 @@ fn named_blocker(kind: &str, name: &str) -> String {
 /// What to do about something that is in the way.
 fn next_step(kind: &str) -> &'static str {
     match kind {
-        "busy" => "; stop it or leave the folder, then run this again",
-        "locked" => "; git worktree unlock takes the lock away",
-        "nested" => "; remove that one or its worktrees elsewhere first",
-        "main" => "; the main checkout and the main branch always stay",
-        "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
-        "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
-        "unknown" => "; without an answer nothing is removed",
-        "recent" => "; wtt remove takes it also now",
+        "busy" => "stop it or leave the folder, then run this again",
+        "locked" => "git worktree unlock takes the lock away",
+        "nested" => "remove that one or its worktrees elsewhere first",
+        "main" => "the main checkout and the main branch always stay",
+        "other-disk" => "the trash is on the disk of the git folder, so it cannot be moved there in one step",
+        "missing" => "git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
+        "unknown" => "without an answer nothing is removed",
+        "recent" => "wtt remove takes it also now",
         _ => "",
     }
 }
 
 fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Line> {
-    let row = |(kind, names, what): (&str, String, &str)| {
-        let what = what.trim_start_matches("; ");
+    let row = |(kind, names, what): (String, String, &str)| {
         let mut row = vec![span(AMBER, kind), span(Ink::Text, names)];
         row.extend(next.then(|| span(DIM, what)));
         row
     };
     let rows = reasons(blockers, force).into_iter().map(row).collect();
-    look::table(rows, &[], if next { &[2, 1] } else { &[1] }, to.room()).into_iter().map(Line::Row).collect()
+    look::rows(rows, &[], if next { &[2, 1] } else { &[1] }, to)
 }
 
 fn restore(args: &Args) -> Result<(), Failure> {
@@ -832,15 +851,16 @@ fn restore(args: &Args) -> Result<(), Failure> {
         .map_err(|e| failed(format!("{name} is not restored: {}", plain(&e))))?;
     let path = path.to_string_lossy();
     if let (None, Some(was)) = (&branch, tree.note.as_ref().and_then(|n| n.branch.as_ref())) {
-        look::line(To::Err, &span(DIM, format!("its HEAD has moved since, so it is not on the branch {}", plain(was))));
+        remark(&format!("its HEAD has moved since, so it is not on the branch {was}"));
     }
     if args.json {
         println!("{}", json!({ "path": path, "branch": branch }));
         return Ok(());
     }
-    let name = span(Ink::Glow, plain(&repo.name_of(Path::new(&*path))));
+    let name = span(Ink::Glow, plain(&git::name_of(&repo.path, Path::new(&*path))));
     let row = vec![name, span(Ink::Text, plain(branch.as_deref().unwrap_or("-"))), span(DIM, short(&path))];
-    let row = look::table(vec![row], &[], &[1, 2], To::Out.room()).remove(0);
-    look::panel(To::Out, vec![Line::Title("back in its place".into()), Line::Row(row)], span(DIM, "as it was"));
+    let mut lines = vec![Line::Title("back in its place".into())];
+    lines.extend(look::rows(vec![row], &[], &[1, 2], To::Out));
+    look::panel(To::Out, lines, span(DIM, "as it was"));
     Ok(())
 }

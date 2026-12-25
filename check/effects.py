@@ -17,7 +17,7 @@ from pathlib import Path
 
 import lib
 from facts import edit, run_git_fails, snapshot, started
-from lib import answer, cells, check, commit, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
+from lib import answer, cells, check, commit, executable, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
 
 DAY = 86400
 
@@ -42,7 +42,7 @@ def full(r, name, branch=None, at=None):
     write(w / "logs/deep/run"), write(w / "logs/read-only"), (w / "logs/read-only").chmod(0o444)
     write(w / "target/debug/x"), write(w / "sub/node_modules/y")
     (w / "empty").mkdir()
-    write(w / "run.sh", "#!/bin/sh\n"), (w / "run.sh").chmod(0o755)
+    executable(w / "run.sh", "#!/bin/sh\n")
     (w / "link").symlink_to("a.txt"), (w / "dangling").symlink_to("/nowhere/at/all"), (w / "folder-link").symlink_to("logs")
     git(w, "init", "-q", "nest"), commit(w / "nest", "n")
     write(w / "shut/x"), (w / "shut").chmod(0o555)
@@ -179,13 +179,13 @@ def program_inside():
         out = lib.run(["/bin/sh", "-c", f"echo $$; '{lib.WTT}' remove w --json; :"], w, {"WTT_ROOT": str(p)}).stdout.decode().split("\n")
         assert out[0] in [n.split()[-1] for n in kinds(json.loads(out[1]))["busy"]], out
     # This one enters right after the last look before the move. It is a child of nobody here, as a real one would be.
-    write(p / "bin/lsof", f"""#!/bin/sh
+    executable(p / "bin/lsof", f"""#!/bin/sh
 /usr/sbin/lsof "$@"; code=$?
 if [ -e '{r}/.git/worktrees/w/locked' ] && [ ! -e '{p}/pid' ]; then
   cd '{w}/deep' && (/bin/sleep 300 > /dev/null 2>&1 < /dev/null & echo $! > '{p}/pid')
 fi
 exit $code
-"""), (p / "bin/lsof").chmod(0o755)
+""")
     try:
         doc = answer(p, "remove", "w", "--force", code=1, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
         same(kinds(doc), {"busy": [f"sleep {int((p / 'pid').read_text())}"]})
@@ -204,7 +204,7 @@ class Cut:
     def __init__(self, p):
         self.log = p / "calls"
         for name, real in (("git", "/usr/bin/git"), ("lsof", "/usr/sbin/lsof")):
-            write(p / "bin" / name, f"""#!/bin/sh
+            executable(p / "bin" / name, f"""#!/bin/sh
 echo "{name} $(printf '%s ' "$@" | tr '\\n' ' ')" >> '{self.log}'
 n=$(wc -l < '{self.log}')
 if [ $n -eq $CUT ]; then
@@ -213,7 +213,7 @@ if [ $n -eq $CUT ]; then
   exit 1
 fi
 exec {real} "$@"
-"""), (p / "bin" / name).chmod(0o755)
+""")
         self.env = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "WTT_JOBS": "1"}
 
     def __call__(self, p, *args, at=0, when="before"):
@@ -625,10 +625,10 @@ def branch_stays():
     answer(p, "restore", doc["removed"]["id"])
     same(git(second, "branch", "--show-current"), "w")
     # Somebody moves the branch right before git is told to delete it.
-    write(p / "bin/git", f"""#!/bin/sh
+    executable(p / "bin/git", f"""#!/bin/sh
 case "$*" in *"update-ref -d refs/heads/v"*) /usr/bin/git -C '{r}' update-ref refs/heads/v $NEW;; esac
 exec /usr/bin/git "$@"
-"""), (p / "bin/git").chmod(0o755)
+""")
     new = git(v, "commit-tree", "-m", "by somebody else", "-p", "HEAD", "HEAD^{tree}")
     wtt(p, "remove", "v", env={"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NEW": new})
     same(git(r, "rev-parse", "refs/heads/v"), new)
@@ -808,7 +808,7 @@ def purge_in_use():
     want = {n: whole(r, w) for n, w in ws.items()}
     ts = {n: answer(p, "remove", n, "--force")["removed"] for n in ("sits", "reads", "free")}
     # As the real lsof, but without an answer.
-    write(p / "bin/lsof", "#!/bin/sh\nexit 1\n"), (p / "bin/lsof").chmod(0o755)
+    executable(p / "bin/lsof", "#!/bin/sh\nexit 1\n")
     doc = answer(p, "trash", "--purge", "--days", "0", code=1, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
     same((doc["purged"], {t["id"] for t in doc["trash"]}), ([], {t["id"] for t in ts.values()}))
     assert "lsof" in doc["error"], doc["error"]

@@ -682,3 +682,92 @@ def screen_detail():
         assert t.line(f"│ {w} ") and t.line("commits " + git(w, "rev-parse", "HEAD")[:7])
         t.resize(200, 10)
         t.until(lambda: not t.line("loose one") and t.line("w", "open"))
+
+
+NEON, DEEP = "b82cff", "370d4d"  # (184, 44, 255) and (55, 13, 77), the two of phactory that its shader lights
+rgb = lambda c: tuple(int(c[i : i + 2], 16) for i in (0, 2, 4))
+
+
+def scene(name):
+    """A finished, an open and blocked, and a new worktree, and one with a program that ph calls a working agent."""
+    p = place(name)
+    r = repo(p / "shop")
+    squashed(r, "done", "done")
+    commit(worktree(r, "open"), "x"), worktree(r, "fresh"), worktree(r, "agent")
+    write(p / "bin/ph", f"#!/bin/sh\ncat '{p}/panes.json'\n"), (p / "bin/ph").chmod(0o755)
+    write(p / "panes.json", '[{"pane": "p1", "folder": "%s", "state": "working"}]' % (r / ".github/worktrees/agent"))
+    return p, r, {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "PH_SOCK": "/nowhere"}
+
+
+def settled(t):
+    t.until(lambda: "reading" not in t.text() and t.selected())
+    quiet = time.time() + 0.4
+    while time.time() < quiet:
+        t.read(0.05)
+
+
+@check("published", "in a ph pane the frame, the title, the names and the selected row have exactly phactory's two neon colours")
+def screen_look_ph():
+    p, r, env = scene("screen_look_ph")
+    with Terminal(p, env={**env, "PH_PANE": "x"}) as t:
+        settled(t)
+        lines = t.look()
+        same({c for l in lines for x, c, _ in l if x in "╭╮╰╯├┤│▌"}, {NEON})
+        same({g for l in lines for _, _, g in l} - {"default"}, {DEEP})
+        row = next(l for l in lines if l[1][0] == BAR)
+        same({g for _, _, g in row[1:-1]}, {DEEP}, "the whole row stands on its ground")
+        near = lambda c: any(0 < max(abs(a - b) for a, b in zip(rgb(c), rgb(n))) <= 10 for n in (NEON, DEEP))
+        t.press("x"), t.until("remove"), settled(t)
+        for l in lines + t.look():
+            same([c for cell in l for c in cell[1:] if c != "default" and near(c)], [])
+        panel = [c for l in t.look() for x, c, _ in l if x in "╭╮╰╯│"]
+        assert panel.count(NEON) > 8 and panel.count(NEON) < len(panel), "the panel glows and what is behind it does not"
+
+
+@check("published", "outside of ph the same things turn through purple, blue and hot pink by their place")
+def screen_look_outside():
+    from look import near, turn
+
+    p, r, env = scene("screen_look_outside")
+    with Terminal(p, env=env) as t:
+        settled(t)
+        for y, l in enumerate(t.look()):
+            for x, (letter, colour, ground) in enumerate(l):
+                if letter in "╭╮╰╯├┤│":
+                    assert near(rgb(colour), turn(x, y), 1), (x, y, colour)
+                assert ground == "default" or near(rgb(ground), (50, 34, 77), 1), ground
+
+
+@check("published", "green is only for finished, amber only for a blocker, and a working agent has its mark, which turns")
+def screen_look_meaning():
+    p, r, env = scene("screen_look_meaning")
+    program = sleeper(r / ".github/worktrees/agent")
+    try:
+        for more in ({}, {"PH_PANE": "x"}):
+            with Terminal(p, env={**env, **more}, size=(130, 14)) as t:
+                settled(t)
+                words = lambda colour: " ".join("".join(x for x, c, _ in l if c == colour) for l in t.look()).split()
+                same(words("29c979"), ["squashed"])
+                amber = " ".join(words("fbb729"))
+                assert "1commitonlyhere" in amber.replace(" ", "") and "sleep" in amber, amber
+                same(words("ff5c5c"), [])
+                marks = set()
+                t.until(lambda: marks.update(words("4fa3ff")) or len(marks) == 4)
+                same(marks, set("◐◓◑◒"), "it turns while it works")
+    finally:
+        program.kill(), program.wait()
+
+
+@check("rule", "with NO_COLOR there is no colour and nothing moves, and the screen works all the same")
+def screen_look_plain():
+    p, r, env = scene("screen_look_plain")
+    with Terminal(p, env={**env, "NO_COLOR": "1", "PH_PANE": "x"}) as t:
+        settled(t)
+        t.film = []
+        t.select("open")
+        t.press("d"), t.until(lambda: t.line("add x"))
+        assert len(t.film) <= 8, f"{len(t.film)} frames for five things that changed"
+        t.press(ESCAPE), t.gone("add x"), t.press("x"), t.until("remove open"), t.press("n"), t.gone("remove open")
+        t.press("q")
+        same(t.end(), 0)
+        same(re.findall(rb"\x1b\[[0-9;]*m", t.raw), [], "not one escape for a colour")

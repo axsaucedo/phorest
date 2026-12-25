@@ -319,3 +319,24 @@ def parent_is_a_file():
     same(files(r), before)
     (p / "own").chmod(0o755)
     same(answer(p, "restore", t["id"])["path"], str(w))
+
+
+@check("live", "after cp -R each of the two in the trash can be named, and a path means the worktree that is there")
+def both_copies():
+    p = place("both_copies")
+    r = repo(p / "r")
+    w, live = worktree(r, "w"), worktree(r, "live")
+    t = answer(p, "remove", "w")["removed"]
+    subprocess.run(["/bin/cp", "-R", r, p / "copy"], check=True)
+    for word in (t["id"], "w"):
+        same(set(answer(p, "restore", word, code=1)["matches"]), {f"r/{t['id']}", f"copy/{t['id']}"}, word)
+    same(answer(p, "restore", f"copy/{t['id']}")["path"], str(p / "copy/.github/worktrees/w"))
+    same(answer(p, "restore", f"r/{t['id']}")["path"], str(w))
+    same(answer(p, "remove", live)["removed"]["repo"], str(r))
+    # Two repositories of one name need the whole path.
+    t = answer(p, "remove", "r/w")["removed"]
+    (p / "more").mkdir(), subprocess.run(["/bin/cp", "-R", r, p / "more/r"], check=True)
+    long = {f"{r}/{t['id']}", f"{p}/more/r/{t['id']}"}
+    same(set(answer(p, "restore", t["id"], code=1)["matches"]), long)
+    for word in long:
+        answer(p, "restore", word)

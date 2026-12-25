@@ -13,15 +13,15 @@ Before a removal the tool looks for these. Each one found is a **blocker**, with
 | Kind | What | Can `--force` pass it? |
 |---|---|---|
 | `changed` | tracked files edited, staged, deleted or in conflict; a submodule that moved or is dirty | yes |
-| `submodule` | a submodule that is set up here, with its path: its own ignored files and unpushed commits show nowhere else | yes |
+| `submodule` | a submodule that is set up here, or was and whose git folder is still there, with its path: its own ignored files and unpushed commits show nowhere else | yes |
 | `untracked` | files git does not know | yes |
 | `ignored` | ignored files and folders that are not a known cache | yes |
 | `hidden` | files flagged `skip-worktree` or `assume-unchanged` that are on disk | yes |
-| `commits` | commits that no other local branch, no tag and not `origin`'s main has, unless the branch is finished. Other remote branches do not count, since the local copy of one stays after it is deleted there | yes |
-| `operation` | a rebase, am, merge, cherry-pick, revert or bisect in progress | yes |
+| `commits` | commits that no other local branch, no tag and not `origin`'s main has, unless the branch is finished. That includes commits left behind on a detached HEAD, which the HEAD reflog names, but not amended or rebased ones. Other remote branches do not count, since the local copy of one stays after it is deleted there | yes |
+| `operation` | a rebase, am, merge, cherry-pick, revert or bisect in progress, or edits that a merge put aside with autostash | yes |
 | `busy` | a program of this user has its folder or an open file in it, the caller's own shell included | no |
 | `locked` | the owner locked it | no |
-| `nested` | another registered worktree lies inside it | no |
+| `nested` | another registered worktree lies inside it, or a repository that has worktrees elsewhere | no |
 | `main` | it is the main checkout, or the branch is main | no |
 | `other-disk` | it is not on the disk of the git folder, so it cannot be moved in one step | no |
 | `missing` | the folder is gone, or something else is there now | no |
@@ -32,14 +32,16 @@ Before a removal the tool looks for these. Each one found is a **blocker**, with
 
 ## What a removal does
 
-It never deletes. It moves the whole folder, caches included, into the trash, `worktree-trash/ID` in the common git folder, and deletes the branch name. What `--force` passed is named in the answer. The trashed worktree stays registered with git, so `git gc` keeps its index, its commits and its reflog, and private refs through an entry of ours in a reflog ([spike 4](../research/spikes/04-trash.md)).
+It never deletes. It moves the whole folder, caches included, into the trash, `worktree-trash/ID` in the common git folder, and deletes the branch name. What `--force` passed is named in the answer. The trashed worktree stays registered with git, so `git gc` keeps its index, its commits and its reflog, and what only private refs or an autostash hold is held by us ([spike 4](../research/spikes/04-trash.md)).
 
 - Checks run again right before the move, and the look for programs runs once more after it. If somebody came in between, the worktree goes back.
-- The branch is deleted only if it still points at the commit that was checked.
+- The branch is deleted only if it still points at the commit that was checked and no other worktree has it by then.
+- The old path is kept relative to the repository, so a repository that was moved or copied restores into itself and never into another one.
+- A repository that keeps its refs in the reftable format is refused, since a restore there is not exact.
 - Every step can be stopped and run again. A process that dies leaves the worktree either where it was or restorable.
 - **Trash is a worktree with our lock reason whose folder lies in `worktree-trash/`.** One with our reason anywhere else is a removal or restore that was cut off. It is live and it is listed. `remove` runs every check again and writes a new time; `restore` takes its name in place of an ID, puts back what is missing and unlocks it. Our own reason is not the `locked` blocker.
 - The branch's reflog is a file that git deletes with the branch, so it is copied into the worktree's git folder first. Without it a restored branch would no longer count as finished.
-- A restore gives back files, modes, links, times, index, HEAD, branch, the branch's reflog and an operation in progress, identical. It overwrites nothing: if anything is at the path, even an empty folder, or if the branch name is taken by another commit, it refuses.
+- A restore gives back files, modes, links, times, index, HEAD, branch, the branch's reflog and an operation in progress, identical. It overwrites nothing: if anything is at the path, even an empty folder, or if the branch name is taken by another commit, by another worktree, or by a branch that differs only in case, it refuses.
 
 ## What is deleted for good
 

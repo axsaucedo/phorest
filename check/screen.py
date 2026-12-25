@@ -294,3 +294,46 @@ def screen_script():
     r = lib.wtt(p)
     same((r.returncode, r.stdout), (2, b""))
     assert b"usage" in r.stderr
+
+
+@check("rule", "typing after / shows what holds the text in REPO/NAME or branch, in any case, and Enter goes to the selected one")
+def screen_filter():
+    p = place("screen_filter")
+    shop, api = repo(p / "Shop"), repo(p / "api")
+    w = worktree(shop, "login", "-b", "feat/Form")
+    worktree(shop, "cart"), worktree(api, "login"), worktree(api, "日本", "-b", "japan")
+    names = lambda t: [l.split()[0] for l in re.findall(r"│[ ▌](\S.*)", t.text()) if not l.startswith("/")]
+    with Prompt(p) as t:
+        t.until(lambda: len(names(t)) == 4)
+        # Letters that are commands elsewhere are only letters here.
+        for text, want in {"FORM": ["login"], "x": [], "shop/": ["cart", "login"], "本": ["日本"], "jap": ["日本"]}.items():
+            t.press("/", *text), t.until(lambda: names(t) == want)
+            t.press(*["\x7f"] * len(text)), t.until(lambda: len(names(t)) == 4)
+            t.press(ESCAPE), t.read(0.1)
+        t.press("/", "login"), t.until(lambda: names(t) == ["login", "login"])
+        assert not t.screen.cursor.hidden, "the cursor is where one types"
+        t.press(ESCAPE), t.until(lambda: t.screen.cursor.hidden)
+        same(names(t), ["login", "login"], "one Escape ends the typing and keeps the filter")
+        t.press("j"), t.until(lambda: "feat/Form" not in t.selected() and "login" in t.selected())
+        t.press(ESCAPE), t.until(lambda: len(names(t)) == 4 and "login" in t.selected() and "feat/Form" not in t.selected())
+        t.press("/", "form", ENTER)
+        same(t.left(), (0, f"{w}\n"))
+
+
+@check("live", "Enter prints the exact path, whatever its name, and stays when the worktree has gone meanwhile")
+def screen_enter():
+    p = place("screen_enter")
+    r = repo(p / "r")
+    odd = worktree(r, "odd", at=p / "with  two\tspaces é日本")
+    gone, _ = worktree(r, "gone"), worktree(r, "other")
+    with Prompt(p) as t:
+        t.until(lambda: t.line("gone") and t.line("other") and t.line("two"))
+        t.select("gone")
+        git(r, "worktree", "remove", "--force", gone)
+        t.press(ENTER)
+        t.until(lambda: t.line("gone is gone"))
+        t.until(lambda: "gone" not in t.selected())
+        t.press("/", "日本", ENTER)
+        code, out = t.left()
+        same((code, out), (0, f"{odd}\n"))
+        assert os.path.samefile(out[:-1], odd)

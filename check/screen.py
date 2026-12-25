@@ -354,3 +354,38 @@ def screen_keys():
         t.press("?"), t.until("filters by")
         t.press("\x03")
         same(t.end(), 130)
+
+
+# One for each intent of the page, done from the screen
+
+
+@check("live", "d shows the commits, the files and the text that git says a worktree has changed, without entering it")
+def screen_diff():
+    p = place("screen_diff")
+    r = repo(p / "r")
+    w = worktree(r, "w", "-b", "feat")
+    commit(w, "-- odd", "-- a line\n", "first"), commit(w, "a.txt", lib.LINES.replace("line 5\n", "line five\n"), "second")
+    git(w, "rm", "-q", "b.txt"), write(w / "-- odd", "-- another\n"), write(w / "loose/日本", "1\n2\n")
+    write(w / "long", "".join(f"row {i}\n" for i in range(100)))
+    with Terminal(p, size=(100, 60)) as t:
+        t.until(lambda: "w" in t.selected())
+        t.press("d")
+        for l in git(r, "log", "--format=%h %s", "main..feat").split("\n"):
+            t.until(lambda: t.line(*l.split(" ", 1)))
+        t.until(lambda: "row 5" in t.text())  # the panel is open all the way
+        for l in git(w, "diff", "--numstat", "main").split("\n"):
+            added, deleted, name = l.split("\t")
+            assert t.line(added != "0" and f"+{added}" or "", f"-{deleted}", name), l
+        assert t.line("?", "+2", "loose/日本") and t.line("?", "+100", "long")
+        assert t.line("-line 5") and t.line("+line five") and t.line("+-- another"), t.text()
+        assert not t.line("row 99")
+        t.press(*"    "), t.until(lambda: t.line("row 99"))
+        t.press(*["\x1b[5~"] * 4), t.until(lambda: t.line("second"))
+        t.press("q"), t.gone("second")
+        assert "w" in t.selected(), "q closes the panel and not the screen"
+        git(r, "branch", "-m", "main", "trunk")
+        t.press("d")
+        t.until(lambda: t.line("not known which branch is main"))
+        t.press(ESCAPE), t.gone("not known")
+        t.press("q")
+        same(t.end(), 0)

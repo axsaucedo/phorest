@@ -169,13 +169,14 @@ impl<const N: usize> Moving<N> {
         }
     }
 
+    /// The end of the way is not drawn yet. The time alone does not tell: a slow machine may be past it by then.
     fn moves(&self) -> bool {
-        self.from != self.to && self.since.elapsed() < look::MOVE
+        self.from != self.to
     }
 
-    fn now(&self) -> [f64; N] {
-        if !self.moves() {
-            return self.to;
+    fn now(&mut self) -> [f64; N] {
+        if self.since.elapsed() >= look::MOVE {
+            self.from = self.to;
         }
         let part = look::ease(self.since.elapsed().as_secs_f64() / look::MOVE.as_secs_f64());
         std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * part)
@@ -390,7 +391,7 @@ fn question(yes: &str) -> Vec<Span> {
 impl Screen {
     fn run(mut self, mut terminal: &File, news: &Receiver<News>) -> (i32, Option<PathBuf>) {
         self.read();
-        let (mut shown, mut stale, mut moved) = (Canvas::new(0, 0, false), true, false);
+        let (mut shown, mut stale) = (Canvas::new(0, 0, false), true);
         loop {
             while let Ok(n) = news.try_recv() {
                 self.hear(n);
@@ -409,22 +410,16 @@ impl Screen {
             // Asked each time: a terminal that is gone has no size, and whoever changes the size may tell nobody.
             let Some((w, h)) = look::size(terminal.as_raw_fd()) else { return (129, None) };
             let (w, h) = if w == 0 || h == 0 { (80, 24) } else { (w, h) };
-            let moves = !self.plain
-                && (self.bar.moves()
-                    || self.counts.moves()
-                    || self.frame.moves()
-                    || self.panel.as_ref().is_some_and(|p| p.bar.moves()));
             let turns = !self.plain && self.turns();
-            // Once more after the last step, which draws the end of the way.
-            if stale || moves || moved || turns || (w, h) != (shown.w, shown.h) {
+            if stale || self.moves() || turns || (w, h) != (shown.w, shown.h) {
                 let next = self.draw(w, h);
                 if terminal.write_all(next.changes(&shown, self.plain).as_bytes()).is_err() {
                     return (129, None);
                 }
                 shown = next;
             }
-            (stale, moved) = (false, moves);
-            let mut wait = Duration::from_millis(if moves { 15 } else { 50 });
+            stale = false;
+            let mut wait = Duration::from_millis(if self.moves() { 15 } else { 50 });
             while event::poll(wait).unwrap_or(false) {
                 match event::read() {
                     Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
@@ -813,6 +808,11 @@ impl Screen {
         }
     }
 
+    fn moves(&self) -> bool {
+        let bars = self.bar.moves() || self.panel.as_ref().is_some_and(|p| p.bar.moves());
+        !self.plain && (bars || self.counts.moves() || self.frame.moves())
+    }
+
     /// Something on the screen turns, because it works.
     fn turns(&self) -> bool {
         let mut programs = self.rows.iter().filter_map(|r| r.facts.as_ref()?.busy.as_ref()).flatten();
@@ -828,6 +828,9 @@ impl Screen {
     fn draw(&mut self, w: usize, h: usize) -> Canvas {
         let mut c = Canvas::new(w, h, self.ph);
         if w < 8 || h < 3 {
+            // Nothing is drawn, so nothing is on its way either.
+            (self.bar.from, self.counts.from, self.frame.from) = (self.bar.to, self.counts.to, self.frame.to);
+            self.panel.iter_mut().for_each(|p| p.bar.from = p.bar.to);
             return c;
         }
         let shown = self.shown();

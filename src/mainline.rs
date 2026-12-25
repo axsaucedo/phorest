@@ -129,6 +129,14 @@ pub fn run(c: &mut Command, limit: Option<Duration>) -> Result<(), String> {
     if ok { Ok(()) } else { Err(reason(&text(&fs::read(&said).unwrap_or_default()))) }
 }
 
+/// Runs a command that reads this text.
+pub fn tell(c: &mut Command, input: &str) -> Result<(), String> {
+    let temp = Temp::new().ok_or("no temporary folder can be made")?;
+    let file = temp.0.join("input");
+    let file = fs::write(&file, input).and_then(|()| fs::File::open(&file)).map_err(|e| e.to_string())?;
+    run(c.stdin(file), None)
+}
+
 /// Asks the whole group to end, since git then takes its lock files away, and kills what is left after two seconds.
 fn end(child: &mut Child) {
     let group = -(child.id() as i32);
@@ -254,11 +262,8 @@ fn fast_forward(tree: &Tree, commit: &str) -> Result<(), String> {
     }
     // git writes the files first and moves the branch after that. If the branch is locked it stops in between, so whether
     // it can be moved is asked before: this takes the locks and gives them back.
-    let temp = Temp::new().ok_or("no temporary folder can be made")?;
-    let ask = temp.0.join("ask");
-    fs::write(&ask, format!("start\nupdate HEAD {commit}\nprepare\nabort\n")).map_err(|e| e.to_string())?;
-    let ask = fs::File::open(&ask).map_err(|e| e.to_string())?;
-    run(effect(&tree.path, &["update-ref", "--stdin"]).stdin(ask), None)?;
+    let ask = format!("start\nupdate HEAD {commit}\nprepare\nabort\n");
+    tell(&mut effect(&tree.path, &["update-ref", "--stdin"]), &ask)?;
     let merge = ["merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", commit];
     run(&mut effect(&tree.path, &merge), None)
 }

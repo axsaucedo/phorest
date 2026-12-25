@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY: i64 = 86400;
-/// Holds commits for `git gc`, by its reflog: git does not count the private refs of a linked worktree.
+/// Held commits by its reflog in trash from before.
 const KEPT: &str = "refs/worktree/wtt";
 const REFLOG: &str = "wtt-reflog";
 const TEMP: &str = "wtt-temp";
@@ -159,7 +159,11 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     }
     let undo = |no: No| {
         let done = rename(&at, &path).map_err(|e| e.to_string());
-        match done.and_then(|()| point(admin, &path, &note)).and_then(|()| tidy(&path, admin)).and_then(|()| unlock()) {
+        match done
+            .and_then(|()| point(admin, &path, &note))
+            .and_then(|()| tidy(&repo, &path, admin, &note))
+            .and_then(|()| unlock())
+        {
             Ok(()) => no,
             Err(e) => format!("it could not be put back: {e}. Run wtt restore {}", note.id).into(),
         }
@@ -173,7 +177,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     }
     let changed = || -> Result<(), String> {
         point(admin, &at, &note)?;
-        keep(&at, &note)?;
+        keep(&repo, &at, &note)?;
         if let Some(head) = note.head.as_ref().filter(|_| note.attached) {
             run(&mut git(&at, &["update-ref", "--no-deref", "HEAD", head, head]))?;
         }
@@ -288,7 +292,7 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
             .map_err(|e| format!("its folder cannot be moved to {}: {e}", to.display()))?;
     }
     point(admin, &to, &note)?;
-    tidy(&to, admin)?;
+    tidy(repo, &to, admin, &note)?;
     run(git(&repo.dir, &["worktree", "unlock"]).arg(&to))?;
     Ok(to)
 }
@@ -358,6 +362,7 @@ fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
         // This does not follow links.
         fs::remove_dir_all(&tree.path).map_err(|e| e.to_string())?;
     }
+    let_go(repo, &note)?;
     run(git(&repo.dir, &["worktree", "remove", "-f", "-f"]).arg(&tree.path))
 }
 
@@ -427,8 +432,9 @@ fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
     Ok(())
 }
 
-/// Gives commits that only a private ref or the branch of a stopped rebase holds an entry in a reflog of the worktree.
-fn keep(at: &Path, note: &Note) -> Result<(), String> {
+/// Holds the commits that only a private ref or the branch of a stopped rebase has, each by an ordinary ref, because
+/// `git gc` does not count the private refs of a linked worktree.
+fn keep(repo: &Repo, at: &Path, note: &Note) -> Result<(), String> {
     let private = ["refs/worktree", "refs/bisect", "refs/rewritten"];
     let list = git::read(git(at, &["for-each-ref", "--format=%(objectname)"]).args(private));
     let mut commits: Vec<String> =
@@ -437,14 +443,24 @@ fn keep(at: &Path, note: &Note) -> Result<(), String> {
     commits.sort();
     commits.dedup();
     commits.retain(|c| note.head.as_ref() != Some(c));
-    for c in &commits {
-        run(&mut git(at, &["update-ref", "--create-reflog", "-m", "wtt: in the trash", KEPT, c]))?;
-    }
-    Ok(())
+    let lines = commits.iter().enumerate().map(|(i, c)| format!("update refs/wtt/{}/{i} {c}\n", note.id));
+    update_refs(repo, &lines.collect::<String>())
 }
 
-/// Takes our own files out of the worktree's git folder.
-fn tidy(at: &Path, admin: &Path) -> Result<(), String> {
+/// Lets go of what `keep` holds.
+fn let_go(repo: &Repo, note: &Note) -> Result<(), String> {
+    let ours = ["for-each-ref", "--format=delete %(refname)", &format!("refs/wtt/{}/", note.id)];
+    update_refs(repo, &git::text(&git::read(&mut git(&repo.dir, &ours)).ok_or("git for-each-ref failed")?))
+}
+
+/// One git for all of them, since there can be many.
+fn update_refs(repo: &Repo, lines: &str) -> Result<(), String> {
+    if lines.is_empty() { Ok(()) } else { mainline::tell(&mut git(&repo.dir, &["update-ref", "--stdin"]), lines) }
+}
+
+/// Takes our own refs away, and our own files out of the worktree's git folder.
+fn tidy(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String> {
+    let_go(repo, note)?;
     if admin.join("logs").join(KEPT).exists() {
         run(&mut git(at, &["update-ref", "-d", KEPT]))?;
     }
@@ -485,6 +501,7 @@ fn new_id(bin: &Path, name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let safe = |c: char| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' };
     let name: String = last.chars().map(safe).skip_while(|c| "-.".contains(*c)).take(40).collect();
+    let name = name.replace("..", "-"); // git does not take two dots in the name of a ref
     let mut n = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     loop {
         let (mut rest, mut digits) = (n, Vec::new());

@@ -193,3 +193,18 @@ def note_from_before():
     git(in_trash(t), "update-ref", "--create-reflog", "refs/worktree/wtt", "HEAD")
     same(answer(p, "restore", t["id"]), {"path": str(w), "branch": "w"})
     same(git(w, "for-each-ref", "--format=%(refname)"), "refs/heads/main\nrefs/heads/w")
+
+
+@check("live", "what holds commits for the trash is gone after a restore and after a purge")
+def nothing_held_after():
+    p = place("nothing_held_after")
+    r = repo(p / "r")
+    w = worktree(r, "a..b", "-b", "w")
+    git(w, "update-ref", "refs/worktree/mine", git(w, "commit-tree", "-m", "mine", "HEAD^{tree}"))
+    before = git(r, "for-each-ref")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    assert git(r, "for-each-ref", "refs/wtt"), "nothing is held"
+    answer(p, "restore", t["id"])
+    same(git(r, "for-each-ref"), before)
+    answer(p, "remove", "w", "--force"), answer(p, "trash", "--purge", "--days", "0")
+    same(git(r, "for-each-ref", "refs/wtt"), "")

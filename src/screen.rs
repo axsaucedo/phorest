@@ -3,7 +3,7 @@
 
 use crate::facts::{self, Facts};
 use crate::git;
-use crate::look::{self, DIM, Ink, RED, Rgb, Span, flat, plain, span, width};
+use crate::look::{self, DIM, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
 use crate::{Failure, failed, human, notes, progress, short};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -30,7 +30,6 @@ static READING: AtomicUsize = AtomicUsize::new(0);
 /// Held for reading by all that starts programs in worktrees, and for writing while somebody asks which programs are in
 /// them. Otherwise our own git would look like a program that is in the way.
 static GATE: RwLock<()> = RwLock::new(());
-
 struct Row {
     repo: String,
     name: String,
@@ -47,6 +46,56 @@ enum News {
     Facts(usize, usize, Box<Facts>),
     Size(usize, usize, Option<u64>),
     Read(usize),
+}
+
+/// What stands over the list.
+struct Panel {
+    kind: Kind,
+    title: String,
+    parts: Vec<Part>,
+    foot: Vec<Span>,
+    /// The first line that is drawn.
+    top: usize,
+    /// The room that the lines were made for, and the lines.
+    laid: (usize, Vec<Line>),
+}
+
+enum Kind {
+    Text,
+}
+
+/// A piece of a panel, before it is known how wide that is.
+enum Part {
+    Title(String),
+    Row(Vec<Span>),
+    /// Rows of cells, which columns stand on the right, and which give way.
+    Table(Vec<Vec<Vec<Span>>>, &'static [usize], &'static [usize]),
+}
+
+impl Panel {
+    fn new(kind: Kind, title: String, parts: Vec<Part>, foot: Vec<Span>) -> Panel {
+        Panel { kind, title, parts, foot, top: 0, laid: (0, Vec::new()) }
+    }
+
+    /// Makes the lines for this room, and gives the width that they take.
+    fn lay(&mut self, room: usize) -> usize {
+        if self.laid.0 != room {
+            let one = |part: &Part| match part {
+                Part::Title(t) => vec![Line::Title(look::middle(t, room - 2))],
+                Part::Row(r) => vec![Line::Row(look::fit(r.clone(), room))],
+                Part::Table(rows, right, give) => {
+                    look::table(rows.clone(), right, give, Some(room)).into_iter().map(Line::Row).collect()
+                }
+            };
+            self.laid = (room, self.parts.iter().flat_map(one).collect());
+        }
+        let wide = |l: &Line| match l {
+            Line::Title(t) => width(t) + 4,
+            Line::Row(r) => width(flat(r).trim_end()),
+        };
+        let lines = self.laid.1.iter().map(wide).max().unwrap_or(0);
+        lines.max(width(&self.title) + 4).max(width(&flat(&self.foot)) + 4).min(room)
+    }
 }
 
 /// Numbers on their way from where they were to where they go. They are where they go at once for everybody who asks for
@@ -93,11 +142,16 @@ struct Screen {
     filter: String,
     typing: bool,
     message: Vec<Span>,
+    panel: Option<Panel>,
     /// How the program ends: its exit code, and the path to print.
     end: Option<(i32, Option<PathBuf>)>,
     /// The first line of the list that is drawn.
     top: usize,
+    /// How many lines the panel showed.
+    page: usize,
     bar: Moving<1>,
+    /// Left, top, width and height of the panel.
+    frame: Moving<4>,
     /// Worktrees, finished ones, and bytes.
     counts: Moving<3>,
     start: Instant,
@@ -124,9 +178,12 @@ pub fn open() -> Result<(), Failure> {
         filter: String::new(),
         typing: false,
         message: Vec::new(),
+        panel: None,
         end: None,
         top: 0,
+        page: 0,
         bar: Moving::at([0.0]),
+        frame: Moving::at([0.0; 4]),
         counts: Moving::at([0.0; 3]),
         start: Instant::now(),
         ph: look::in_ph(),
@@ -221,6 +278,15 @@ fn read(reading: usize, tell: Sender<News>) {
     let _ = tell.send(News::Read(reading));
 }
 
+/// Keys and what they do, for the foot of a panel or of the screen.
+fn keys(all: &[(&str, &str)]) -> Vec<Span> {
+    let one = |(i, (key, what)): (usize, &(&str, &str))| {
+        let gap = if i == 0 { "" } else { "  " };
+        [(Ink::Text, gap.to_string()), (Ink::Glow, key.to_string()), (DIM, format!(" {what}"))]
+    };
+    all.iter().enumerate().flat_map(one).collect()
+}
+
 impl Screen {
     fn run(mut self, mut terminal: &File, news: &Receiver<News>) -> (i32, Option<PathBuf>) {
         self.read();
@@ -240,7 +306,7 @@ impl Screen {
             // Asked each time: a terminal that is gone has no size, and whoever changes the size may tell nobody.
             let Some((w, h)) = look::size(terminal.as_raw_fd()) else { return (129, None) };
             let (w, h) = if w == 0 || h == 0 { (80, 24) } else { (w, h) };
-            let moves = !self.plain && (self.bar.moves() || self.counts.moves());
+            let moves = !self.plain && (self.bar.moves() || self.counts.moves() || self.frame.moves());
             let turns = !self.plain && self.turns();
             // Once more after the last step, which draws the end of the way.
             if stale || moves || moved || turns || (w, h) != (shown.w, shown.h) {
@@ -338,8 +404,14 @@ impl Screen {
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         self.message.clear();
+        if control && key.code == KeyCode::Char('c') {
+            self.end = Some((130, None));
+            return;
+        }
+        if self.panel.is_some() {
+            return self.panel_key(key);
+        }
         match key.code {
-            KeyCode::Char('c') if control => self.end = Some((130, None)),
             KeyCode::Down => self.select(self.at as isize + 1),
             KeyCode::Up => self.select(self.at as isize - 1),
             KeyCode::Char('j') if control || !self.typing => self.select(self.at as isize + 1),
@@ -356,7 +428,19 @@ impl Screen {
                 self.settle();
             }
             KeyCode::Char('/') => self.typing = true,
-            KeyCode::Char('q') if !control => self.end = Some((0, None)),
+            KeyCode::Char('?') => self.panel = Some(help()),
+            _ => {}
+        }
+    }
+
+    fn panel_key(&mut self, key: KeyEvent) {
+        let Some(panel) = &mut self.panel else { return };
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => panel.top += 1,
+            KeyCode::Up | KeyCode::Char('k') => panel.top = panel.top.saturating_sub(1),
+            KeyCode::PageDown | KeyCode::Char(' ') => panel.top += self.page,
+            KeyCode::PageUp => panel.top = panel.top.saturating_sub(self.page),
+            KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
             _ => {}
         }
     }
@@ -459,7 +543,46 @@ impl Screen {
             Vec::new()
         };
         c.across((0, w), h - 1, '╰', &self.message, &right, '╯');
+        self.draw_panel(&mut c);
         c
+    }
+
+    fn draw_panel(&mut self, c: &mut Canvas) {
+        let Some(mut panel) = self.panel.take() else {
+            self.frame = Moving::at([0.0; 4]);
+            return;
+        };
+        let edge = if c.w > 60 { 4 } else { 0 };
+        let room = panel.lay(c.w - 2 * edge - 4);
+        let (w, h) = (room + 4, (panel.laid.1.len() + 2).min(c.h));
+        let to = [(c.w - w) / 2, (c.h - h) / 2, w, h].map(|n| n as f64);
+        if self.frame.to[2] == 0.0 {
+            // It opens from its middle.
+            self.frame = Moving::at([to[0] + to[2] * 0.2, to[1] + to[3] * 0.3, to[2] * 0.6, to[3] * 0.4]);
+        }
+        self.frame.go(to);
+        let [x, y, w, h] = if self.plain { to } else { self.frame.now() }.map(|n| n.round() as usize);
+        let (w, h) = (w.max(6), h.max(2));
+
+        c.fade();
+        let body = h - 2;
+        self.page = body.max(1);
+        panel.top = panel.top.min(panel.laid.1.len().saturating_sub(body));
+        c.across((x, w), y, '╭', &span(Ink::Title, format!(" {} ", panel.title)), &[], '╮');
+        for n in 0..body {
+            let at = y + 1 + n;
+            c.put(x, at, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
+            c.end = x + w - 2;
+            match panel.laid.1.get(panel.top + n) {
+                Some(Line::Title(t)) => c.across((x, w), at, '├', &span(Ink::Title, format!(" {t} ")), &[], '┤'),
+                Some(Line::Row(r)) => _ = c.spans(x + 2, at, &self.turned(r.clone())),
+                None => {}
+            }
+            c.end = c.w;
+        }
+        let blank = || span(Ink::Text, " ");
+        c.across((x, w), y + h - 1, '╰', &[blank(), panel.foot.clone(), blank()].concat(), &[], '╯');
+        self.panel = Some(panel);
     }
 
     /// The ground of the selected row. On its way it leaves one row from the right while it comes into the next.
@@ -524,6 +647,21 @@ impl Screen {
         all.push(notes);
         all
     }
+}
+
+const KEYS: [(&str, &str); 6] = [
+    ("j k", "or the arrows, move"),
+    ("enter", "leaves and goes to the worktree"),
+    ("/", "filters by a part of REPO/NAME or branch"),
+    ("?", "shows the keys"),
+    ("esc", "closes a panel, clears the filter, or leaves"),
+    ("q", "leaves"),
+];
+
+fn help() -> Panel {
+    let row = |(key, what): &(&str, &str)| vec![span(Ink::Glow, *key), span(Ink::Text, *what)];
+    let parts = vec![Part::Table(KEYS.iter().map(row).collect(), &[], &[1])];
+    Panel::new(Kind::Text, "keys".into(), parts, keys(&[("esc", "closes")]))
 }
 
 /// Changes a line of text as this key says.
@@ -617,6 +755,15 @@ impl Canvas {
             let x = self.spans(x, y, right);
             self.put(x, y, Ink::Text, " ");
         }
+    }
+
+    /// Takes the light off everything, since a panel stands before it.
+    fn fade(&mut self) {
+        for c in &mut self.cells {
+            c.colour = Some(look::dimmed(c.colour));
+            c.ground = c.ground.map(|g| look::dimmed(Some(g)));
+        }
+        self.cursor = None;
     }
 
     /// The repository of the rows below, on a line that does not glow.

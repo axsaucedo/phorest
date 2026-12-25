@@ -185,8 +185,9 @@ impl<const N: usize> Moving<N> {
 struct Screen {
     tell: Sender<News>,
     rows: Vec<Row>,
-    /// The threads are not done with the list.
+    /// The threads are not done with the list, and how many rows they are done with.
     reading: bool,
+    known: usize,
     /// Which of the shown rows is selected, and its path, which stays the same when the list is read again.
     at: usize,
     chosen: Option<PathBuf>,
@@ -233,6 +234,7 @@ pub fn open() -> Result<(), Failure> {
         tell,
         rows: Vec::new(),
         reading: false,
+        known: 0,
         at: 0,
         chosen: None,
         filter: String::new(),
@@ -436,7 +438,7 @@ impl Screen {
 
     fn read(&mut self) {
         let reading = READING.fetch_add(1, Ordering::Relaxed) + 1;
-        self.reading = true;
+        (self.reading, self.known) = (true, 0);
         let tell = self.tell.clone();
         thread::spawn(move || read(reading, tell));
     }
@@ -460,6 +462,7 @@ impl Screen {
             }
             News::Facts(reading, i, facts) if reading == wanted => {
                 self.rows[i].facts = Some(*facts);
+                self.known += 1;
                 // A question about this very worktree says what is now known to be in the way.
                 if let Some(Panel { kind: Kind::Ask(what, _, args), .. }) = &self.panel
                     && args.last().is_some_and(|a| *a == *self.rows[i].path)
@@ -843,12 +846,14 @@ impl Screen {
         let bytes: u64 = self.rows.iter().filter_map(|r| r.size.flatten()).sum();
         self.counts.go([self.rows.len() as f64, finished as f64, bytes as f64]);
         let [all, finished, bytes] = if self.plain { self.counts.to } else { self.counts.now() };
-        let mut right = vec![
+        let some = (shown.len() < self.rows.len()).then(|| (Ink::Glow, shown.len().to_string()));
+        let mut right: Vec<Span> = some.into_iter().flat_map(|n| [n, (DIM, " of ".into())]).collect();
+        right.extend([
             (Ink::Glow, format!("{all:.0}")),
             (DIM, if all.round() == 1.0 { " worktree" } else { " worktrees" }.to_string()),
             (Ink::Glow, format!("  {finished:.0}")),
             (DIM, " finished".into()),
-        ];
+        ]);
         if bytes > 0.0 {
             right.extend([(Ink::Glow, format!("  {}", human(bytes as u64))), (DIM, " on disk".into())]);
         }
@@ -904,9 +909,10 @@ impl Screen {
             right.push((DIM, format!(" {} {name}", what.doing())));
             right
         } else if self.reading {
-            let known = self.rows.iter().filter(|r| r.facts.is_some()).count();
+            let (known, all) = (self.known, self.rows.len());
             let mut right = self.turned(look::mark("working").into_iter().collect());
-            right.push((DIM, format!(" reading {known} of {}", self.rows.len())));
+            let what = if known < all { format!(" reading {known} of {all}") } else { " reading sizes".into() };
+            right.push((DIM, what));
             right
         } else {
             Vec::new()

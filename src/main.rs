@@ -109,6 +109,11 @@ fn complain(text: &str) {
     look::line(To::Err, &[(look::RED, "wtt: ".to_string()), (Ink::Text, text.to_string())]);
 }
 
+/// Something to know that is not an error.
+fn remark(text: &str) {
+    look::line(To::Err, &span(DIM, plain(text)));
+}
+
 type Command = fn(&Args) -> Result<(), Failure>;
 
 /// What runs a command, which options it takes, and how many words after its name.
@@ -592,12 +597,8 @@ fn remove(args: &Args) -> Result<(), Failure> {
         effects::against(facts, tree, mode).map_err(refused)?;
     }
     let done = effects::remove(&repo.common, &tree.path, &registered, mode).map_err(refused)?;
-    if let Some(why) = &done.branch_stays {
-        look::line(To::Err, &span(DIM, plain(why)));
-    }
-    let (mut purged, mut errors) = (Vec::new(), Vec::new());
-    purge(repo, DAYS, false, &mut purged, &mut errors);
-    errors.iter().for_each(|e| complain(e));
+    done.branch_stays.iter().for_each(|why| remark(why));
+    let purged = purge_old(repo);
     if args.json {
         println!("{}", json!({ "removed": done.trashed, "forced": done.forced, "purged": purged }));
         return Ok(());
@@ -620,7 +621,9 @@ fn trash(args: &Args) -> Result<(), Failure> {
     if args.purge {
         repos.retain(|r| !r.trash.is_empty());
         for r in &repos {
-            purge(r, args.days.unwrap_or(DAYS), true, &mut purged, &mut errors);
+            let (gone, failed) = purge(r, args.days.unwrap_or(DAYS), true);
+            purged.extend(gone);
+            errors.extend(failed);
         }
         repos = self::repos(None, false)?;
     }
@@ -659,14 +662,19 @@ fn trash(args: &Args) -> Result<(), Failure> {
 /// How long the trash keeps a worktree.
 const DAYS: u64 = 14;
 
-fn purge(repo: &Repo, days: u64, sizes: bool, purged: &mut Vec<Trashed>, errors: &mut Vec<String>) {
+/// What is gone, and what could not be deleted.
+fn purge(repo: &Repo, days: u64, sizes: bool) -> (Vec<Trashed>, Vec<String>) {
     match effects::purge(&repo.common, days, sizes) {
-        Ok((gone, failed)) => {
-            purged.extend(gone);
-            errors.extend(failed.iter().map(|e| plain(e)));
-        }
-        Err(e) => errors.push(plain(&e)),
+        Ok((gone, failed)) => (gone, failed.iter().map(|e| plain(e)).collect()),
+        Err(e) => (Vec::new(), vec![plain(&e)]),
     }
+}
+
+/// The purge at the end of a command that has moved something to the trash of this repository.
+fn purge_old(repo: &Repo) -> Vec<Trashed> {
+    let (gone, failed) = purge(repo, DAYS, false);
+    failed.iter().for_each(|e| complain(e));
+    gone
 }
 
 fn purged_lines(purged: &[Trashed]) -> Vec<Line> {
@@ -696,7 +704,7 @@ fn clean(args: &Args) -> Result<(), Failure> {
         if facts.blockers.is_empty() && args.yes {
             match effects::remove(&repo.common, &tree.path, &registered, Mode::Clean) {
                 Ok(r) => {
-                    r.branch_stays.iter().for_each(|why| look::line(To::Err, &span(DIM, plain(why))));
+                    r.branch_stays.iter().for_each(|why| remark(why));
                     done.removed.push(r.trashed);
                     if !touched.iter().any(|r| r.common == repo.common) {
                         touched.push(repo);
@@ -709,9 +717,7 @@ fn clean(args: &Args) -> Result<(), Failure> {
         }
         if facts.blockers.is_empty() { done.finished.push(facts) } else { done.kept.push(facts) }
     }
-    let mut unpurged = Vec::new();
-    touched.iter().for_each(|r| purge(r, DAYS, false, &mut done.purged, &mut unpurged));
-    unpurged.iter().for_each(|e| complain(e));
+    done.purged = touched.into_iter().flat_map(purge_old).collect();
     if args.json && errors.is_empty() {
         println!("{}", json!(done));
         return Ok(());
@@ -834,7 +840,7 @@ fn restore(args: &Args) -> Result<(), Failure> {
         .map_err(|e| failed(format!("{name} is not restored: {}", plain(&e))))?;
     let path = path.to_string_lossy();
     if let (None, Some(was)) = (&branch, tree.note.as_ref().and_then(|n| n.branch.as_ref())) {
-        look::line(To::Err, &span(DIM, format!("its HEAD has moved since, so it is not on the branch {}", plain(was))));
+        remark(&format!("its HEAD has moved since, so it is not on the branch {was}"));
     }
     if args.json {
         println!("{}", json!({ "path": path, "branch": branch }));

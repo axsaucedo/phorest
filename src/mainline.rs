@@ -5,7 +5,9 @@ use crate::effects::{self, Mode, No};
 use crate::facts::State;
 use crate::git::{self, Repo, Temp, Tree, git, line, read, text};
 use crate::look::{self, AMBER, DIM, Ink, Line, RED, To, plain, span};
-use crate::{Args, DAYS, Failure, complain, count, facts, failed, purge, purged_lines, refused, removed, repos, short};
+use crate::{
+    Args, Failure, complain, count, facts, failed, purge_old, purged_lines, refused, remark, removed, repos, short,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::ffi::OsStr;
@@ -483,12 +485,8 @@ pub fn land(args: &Args) -> Result<(), Failure> {
             failure
         }
     })?;
-    if let Some(why) = &done.branch_stays {
-        look::line(To::Err, &span(DIM, plain(why)));
-    }
-    let (mut purged, mut errors) = (Vec::new(), Vec::new());
-    purge(repo, DAYS, false, &mut purged, &mut errors);
-    errors.iter().for_each(|e| complain(e));
+    done.branch_stays.iter().for_each(|why| remark(why));
+    let purged = purge_old(repo);
     if args.json {
         println!("{}", json!({ "commit": commit, "removed": done.trashed, "purged": purged }));
         return Ok(());
@@ -581,8 +579,7 @@ fn merge(repo: &Repo, branch: &str, tip: &str) -> Result<String, String> {
             let has = |hook: &&str| read(&mut effect(at, &["hook", "list", hook])).is_some_and(|l| !l.is_empty());
             let hooks: Vec<&str> = ["pre-merge-commit", "commit-msg"].into_iter().filter(has).collect();
             if !hooks.is_empty() {
-                let text = format!("not run for this merge: the {} hook", hooks.join(" hook and the "));
-                look::line(To::Err, &span(DIM, text));
+                remark(&format!("not run for this merge: the {} hook", hooks.join(" hook and the ")));
             }
             Ok(commit.to_string())
         }

@@ -167,6 +167,9 @@ pub struct Note {
     pub time: Option<i64>,
     /// The removal came to its end.
     pub done: bool,
+    /// Another worktree had the branch too, by the owner's own --force.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     /// A purge has begun, so the folder is not whole any more.
     pub purge: bool,
     /// The files `.git` and `gitdir`, if they are not as wtt writes them, for example with relative paths.

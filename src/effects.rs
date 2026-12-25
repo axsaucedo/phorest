@@ -133,6 +133,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         head: tree.head.clone(),
         tip: tree.branch.as_ref().and_then(|b| refs.branches.get(b)).cloned(),
         time: Some(now()),
+        shared: tree.branch.is_some() && repo.trees.iter().any(|t| t.path != path && t.branch == tree.branch),
         ..Note::default()
     };
     if note.attached && note.head != note.tip {
@@ -252,6 +253,14 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
             return Err(format!(
                 "the branch {branch} is at another commit now. Give that one another name with \
                  git -C '{repo}' branch -m '{branch}' NEW-NAME, then run this again"
+            ));
+        }
+        let holds = |t: &&Tree| t.path != tree.path && t.admin.is_some() && t.branch.as_ref() == Some(branch);
+        if let Some(other) = repo.trees.iter().find(holds).filter(|_| !note.shared && (in_bin || attach)) {
+            let at = other.path.display();
+            return Err(format!(
+                "the branch {branch} is checked out in {at} now. Let go of it with git -C '{at}' switch --detach, \
+                 then run this again"
             ));
         }
         let clash = |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/"));

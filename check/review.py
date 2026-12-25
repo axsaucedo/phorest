@@ -228,3 +228,19 @@ def left_behind_or_rewritten():
     git(r, "gc", "-q", "--prune=now")
     assert not run_git_fails(r, "cat-file", "-e", c), "git gc deleted it"
     answer(p, "restore", t["id"])
+
+
+@check("live", "edits that a merge put aside are named, and the commit that is merged survives in the trash without its branch")
+def merge_in_trash():
+    p = place("merge_in_trash")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    write(w / "b.txt", "ours\n"), git(w, "commit", "-qam", "ours")
+    git(w, "switch", "-qc", "other", "main"), write(w / "b.txt", "theirs\n"), git(w, "commit", "-qam", "theirs"), git(w, "switch", "-q", "w")
+    write(w / "a.txt", "not committed\n"), git(w, "merge", "-q", "--autostash", "other", ok=False)
+    same(kinds(listed(p)[str(w)])["operation"], ["merge", "merge autostash"])
+    t = answer(p, "remove", "w", "--force")["removed"]
+    git(r, "branch", "-qD", "other"), attack(r)
+    answer(p, "restore", t["id"])
+    write(w / "b.txt", "both\n"), git(w, "commit", "-qam", "merged")
+    same((w / "a.txt").read_text(), "not committed\n")

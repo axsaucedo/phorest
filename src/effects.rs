@@ -440,6 +440,10 @@ fn keep(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String>
     let mut commits: Vec<String> =
         git::text(&list.ok_or("git for-each-ref failed")?).lines().map(String::from).collect();
     commits.extend(note.tip.clone());
+    // git gc does not count what only these files name.
+    for file in ["MERGE_AUTOSTASH", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        commits.extend(fs::read_to_string(admin.join(file)).unwrap_or_default().lines().map(String::from));
+    }
     commits.extend(facts::left_behind(at, admin).ok_or("git rev-list failed")?);
     commits.sort();
     commits.dedup();

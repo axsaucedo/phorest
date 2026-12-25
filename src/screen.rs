@@ -60,6 +60,7 @@ enum News {
 enum What {
     Diff,
     Trash,
+    New,
     Remove,
     Restore,
 }
@@ -68,6 +69,7 @@ impl What {
     /// What is said while it runs.
     fn doing(self) -> &'static str {
         match self {
+            What::New => "making",
             What::Remove => "removing",
             What::Restore => "restoring",
             What::Diff | What::Trash => "",
@@ -96,6 +98,8 @@ enum Kind {
     Text,
     /// The answer with this number comes here.
     Wait(usize),
+    /// The name of a new worktree is typed.
+    New(String),
     /// The trash, a line for each: the ID, the name and the path. One of them is selected.
     Trash(Vec<[String; 3]>, usize),
     /// Runs the command on the thing with this name if the answer is `y`.
@@ -183,6 +187,8 @@ struct Screen {
     filter: String,
     typing: bool,
     message: Vec<Span>,
+    /// What is wrong with repositories that git cannot read.
+    unread: Vec<String>,
     panel: Option<Panel>,
     /// How many commands were started.
     asked: usize,
@@ -225,6 +231,7 @@ pub fn open() -> Result<(), Failure> {
         filter: String::new(),
         typing: false,
         message: Vec::new(),
+        unread: Vec::new(),
         panel: None,
         asked: 0,
         doing: None,
@@ -334,13 +341,16 @@ fn read(reading: usize, tell: Sender<News>) {
 fn command(args: &[OsString]) -> Value {
     let run = || {
         let mut c = Command::new(env::current_exe().ok()?);
-        c.arg("--json").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.arg("--json").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = c.spawn().ok()?;
         let id = child.id();
         CHILDREN.lock().ok()?.push(id);
         let out = child.wait_with_output().ok();
         CHILDREN.lock().ok()?.retain(|c| *c != id);
-        serde_json::from_slice(&out?.stdout).ok()
+        let out = out?;
+        let mut answer: Value = serde_json::from_slice(&out.stdout).ok()?;
+        answer["notes"] = git::text(&out.stderr).lines().collect();
+        Some(answer)
     };
     run().unwrap_or_else(|| json!({ "error": "wtt itself did not answer" }))
 }
@@ -405,9 +415,8 @@ impl Screen {
                 match event::read() {
                     Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
                     // What is pasted is text and never a command.
-                    Ok(Event::Paste(text)) if self.typing => {
-                        self.filter.extend(text.chars().filter(|c| !c.is_control()));
-                        self.settle();
+                    Ok(Event::Paste(text)) if self.types() => {
+                        text.chars().filter(|c| !c.is_control()).for_each(|c| self.key(KeyCode::Char(c).into()));
                     }
                     _ => {}
                 }
@@ -436,8 +445,9 @@ impl Screen {
                     Row { facts, size, ..r }
                 };
                 self.rows = rows.into_iter().map(known).collect();
-                if !unread.is_empty() {
+                if unread != self.unread {
                     self.message = span(RED, unread.join(", "));
+                    self.unread = unread;
                 }
                 self.settle();
             }
@@ -503,14 +513,22 @@ impl Screen {
         self.end = self.after.take();
         self.message = match what {
             What::Remove => said(name, " is in the trash, t brings it back"),
-            What::Restore => {
+            What::New | What::Restore => {
                 // It is selected as soon as the list is read again, so nothing may hide it.
                 self.chosen = answer["path"].as_str().map(PathBuf::from);
                 self.filter.clear();
-                said(name, " is back in its place")
+                said(name, if what == What::New { " is made, enter goes there" } else { " is back in its place" })
             }
             What::Diff | What::Trash => Vec::new(),
         };
+        let notes: Vec<&str> = list(&answer["notes"]).iter().filter_map(Value::as_str).collect();
+        let notes =
+            notes.into_iter().map(|n| n.trim_start_matches("wtt: ")).filter(|n| !self.unread.iter().any(|u| u == n));
+        let notes: Vec<Part> = notes.map(|n| Part::Text(Ink::Text, plain(n))).collect();
+        if !notes.is_empty() {
+            let parts = [Part::Row(self.message.clone())].into_iter().chain(notes).collect();
+            self.panel = Some(Panel::new(Kind::Text, "done, but".into(), parts, keys(&[("esc", "closes")])));
+        }
     }
 
     /// Opens a panel that asks before something changes.
@@ -615,6 +633,7 @@ impl Screen {
                 self.settle();
             }
             KeyCode::Char('/') => self.typing = true,
+            KeyCode::Char('n') if self.idle() => self.panel = Some(new(String::new())),
             KeyCode::Char('x') if self.idle() => self.ask_remove(),
             KeyCode::Char('t') => self.wait(What::Trash, "the trash", &["trash".as_ref()]),
             KeyCode::Char('?') => self.panel = Some(help()),
@@ -649,6 +668,20 @@ impl Screen {
                 return;
             }
         }
+        if let Kind::New(name) = &mut panel.kind {
+            match key.code {
+                KeyCode::Enter if !name.is_empty() => {
+                    let name = name.clone();
+                    return self.ask_new(&name);
+                }
+                KeyCode::Esc => self.panel = None,
+                _ => {
+                    typed(name, key);
+                    *panel = new(std::mem::take(name));
+                }
+            }
+            return;
+        }
         if let Kind::Trash(all, at) = &mut panel.kind {
             match key.code {
                 KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(all.len() - 1),
@@ -670,6 +703,28 @@ impl Screen {
             KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
             _ => {}
         }
+    }
+
+    /// What comes now is text.
+    fn types(&self) -> bool {
+        self.panel.as_ref().map_or(self.typing, |p| matches!(p.kind, Kind::New(_)))
+    }
+
+    /// The repository of the selected row. Without one it is that of the current folder, which the command knows.
+    fn ask_new(&mut self, name: &str) {
+        let repo = self.row().map(|r| r.repo.clone());
+        let parts = vec![
+            Part::Text(DIM, repo.as_ref().map_or("the repository of the current folder".into(), |r| short(r))),
+            Part::Text(
+                Ink::Text,
+                format!("Main is brought up to date with origin first. The branch {} starts there.", plain(name)),
+            ),
+            Part::Text(Ink::Text, format!("Its folder is .github/worktrees/{}", plain(name))),
+        ];
+        let mut args = vec![OsStr::new("new")];
+        args.extend(repo.iter().flat_map(|r| [OsStr::new("--repo"), OsStr::new(r)]));
+        args.extend([OsStr::new("--"), OsStr::new(name)]);
+        self.ask(What::New, &plain(name), &args, format!("new worktree {}", plain(name)), parts, "makes it");
     }
 
     /// Leaves for the selected worktree.
@@ -816,6 +871,9 @@ impl Screen {
             }
             c.end = c.w;
         }
+        if let Kind::New(name) = &panel.kind {
+            c.cursor = Some(((x + 4 + width(&plain(name))).min(x + w - 3), (y + 1).min(c.h - 1)));
+        }
         if let Some(at) = selected {
             panel.bar.go([(at - panel.top) as f64]);
             c.light(if self.plain { panel.bar.to } else { panel.bar.now() }[0], (x, w), y + 1, body);
@@ -874,11 +932,12 @@ impl Screen {
     }
 }
 
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 10] = [
     ("j k", "or the arrows, move"),
     ("enter", "leaves and goes to the worktree"),
     ("/", "filters by a part of REPO/NAME or branch"),
     ("d", "shows what it changed since it left main"),
+    ("n", "makes a new one from an up to date main"),
     ("x", "moves it to the trash"),
     ("t", "shows the trash, and enter restores there"),
     ("?", "shows the keys"),
@@ -934,6 +993,13 @@ fn shown(what: What, name: &str, answer: &Value) -> Panel {
         What::Trash => in_trash(list(&answer["trash"])),
         _ => diff(name, answer),
     }
+}
+
+/// Asks for the name of a new worktree.
+fn new(name: String) -> Panel {
+    let row = vec![(Ink::Glow, "❯ ".into()), (Ink::Text, plain(&name)), (Ink::Text, " ".into())];
+    let parts = vec![Part::Row(row), Part::Row(span(DIM, "one name for the worktree and its branch"))];
+    Panel::new(Kind::New(name), "new worktree".into(), parts, keys(&[("enter", "goes on"), ("esc", "closes")]))
 }
 
 fn in_trash(all: &[Value]) -> Panel {

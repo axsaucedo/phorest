@@ -93,9 +93,9 @@ def main():
             for name, steps in SCENES.items():
                 if sys.argv[1:] and name not in sys.argv[1:]:
                     continue
-                for size in ((120, 35), (80, 24)):
+                for size in ((120, 35), (80, 24), (40, 10)):
                     with Terminal(p, size=size, env=env, cwd=p / "shop") as t:
-                        t.until(lambda: t.line("robot-arm", "busy") and t.line("on disk") and "reading" not in t.text())
+                        t.until(lambda: "reading" not in t.text() and t.line("cart"))
                         for step in steps:
                             t.until(step) if len(step) > 3 else t.press(step)
                         end = time.time() + 0.4

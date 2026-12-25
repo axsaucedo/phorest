@@ -128,6 +128,11 @@ impl Panel {
         Panel { kind, title, parts, foot, top: 0, bar: Moving::at([0.0]), laid: (0, Vec::new()) }
     }
 
+    /// Something to read, and nothing to choose.
+    fn text(title: String, parts: Vec<Part>) -> Panel {
+        Panel::new(Kind::Text, title, parts, keys(&[("esc", "closes")]))
+    }
+
     /// Makes the lines for this room, and gives the width that they take.
     fn lay(&mut self, room: usize) -> usize {
         if self.laid.0 != room {
@@ -562,7 +567,7 @@ impl Screen {
         let notes: Vec<Part> = notes.map(|n| Part::Text(Ink::Text, plain(n))).collect();
         if !notes.is_empty() {
             let parts = [Part::Row(self.message.clone())].into_iter().chain(notes).collect();
-            self.panel = Some(Panel::new(Kind::Text, "done, but".into(), parts, keys(&[("esc", "closes")])));
+            self.panel = Some(Panel::text("done, but".into(), parts));
         }
     }
 
@@ -1093,7 +1098,7 @@ const KEYS: [(&str, &str); 13] = [
 fn help() -> Panel {
     let row = |(key, what): &(&str, &str)| vec![span(Ink::Glow, *key), span(Ink::Text, *what)];
     let parts = vec![Part::Table(KEYS.iter().map(row).collect(), &[], &[1])];
-    Panel::new(Kind::Text, "keys".into(), parts, keys(&[("esc", "closes")]))
+    Panel::text("keys".into(), parts)
 }
 
 fn said(name: &str, what: &str) -> Vec<Span> {
@@ -1104,7 +1109,7 @@ fn said(name: &str, what: &str) -> Vec<Span> {
 fn stays(name: &str, blockers: &[Value]) -> Panel {
     let mut parts = vec![Part::Text(Ink::Text, format!("{name} stays where it is."))];
     parts.extend(in_the_way(blockers));
-    Panel::new(Kind::Text, "not done".into(), parts, keys(&[("esc", "closes")]))
+    Panel::text("not done".into(), parts)
 }
 
 /// The blockers with their names, in one line.
@@ -1141,7 +1146,7 @@ fn in_the_way(blockers: &[Value]) -> Vec<Part> {
 /// Says why something is not done.
 fn no(name: &str, why: &str) -> Panel {
     let parts = vec![Part::Row(span(RED, "✕ not done")), Part::Text(Ink::Text, plain(why))];
-    Panel::new(Kind::Text, name.into(), parts, keys(&[("esc", "closes")]))
+    Panel::text(name.into(), parts)
 }
 
 /// The panel with the answer of a command that only reads.
@@ -1183,7 +1188,7 @@ fn updated(repos: &[Value]) -> Panel {
     let moved = repos.iter().filter(|r| r["result"] == "updated").count();
     let table = Part::Table(sorted.into_iter().map(row).collect(), &[], &[0, 2]);
     let title = format!("main moved in {moved} of {}", repos.len());
-    Panel::new(Kind::Text, title, vec![table], keys(&[("esc", "closes")]))
+    Panel::text(title, vec![table])
 }
 
 /// What a clean-up would take, and what it would leave although it is finished.
@@ -1205,7 +1210,7 @@ fn finished(answer: &Value) -> Panel {
     let table = Part::Table(rows, &[], &[0, 1, 3]);
     if go.is_empty() {
         let none = Part::Row(span(Ink::Text, "nothing can go"));
-        return Panel::new(Kind::Text, "clean up".into(), vec![none, table], keys(&[("esc", "closes")]));
+        return Panel::text("clean up".into(), vec![none, table]);
     }
     let title = format!("clean up {}", count(go.len(), "worktree"));
     let kind = Kind::Ask(What::Clean, count(go.len(), "worktree"), vec!["clean".into(), "--yes".into()]);
@@ -1213,10 +1218,9 @@ fn finished(answer: &Value) -> Panel {
 }
 
 fn in_trash(all: &[Value]) -> Panel {
-    let close = ("esc", "closes");
     if all.is_empty() {
         let empty = Part::Row(span(Ink::Text, "the trash is empty"));
-        return Panel::new(Kind::Text, "trash".into(), vec![empty], keys(&[close]));
+        return Panel::text("trash".into(), vec![empty]);
     }
     let name = |t: &Value| {
         let path = t["path"].as_str().unwrap_or_default();
@@ -1236,7 +1240,12 @@ fn in_trash(all: &[Value]) -> Panel {
     let bytes = all.iter().filter_map(|t| t["size"].as_u64()).sum();
     let title = format!("trash: {}, {}", count(all.len(), "worktree"), human(bytes));
     let table = Part::Table(all.iter().map(row).collect(), &[2, 3], &[0, 1, 4]);
-    Panel::new(Kind::Trash(all.iter().map(one).collect(), 0), title, vec![table], keys(&[("enter", "restores"), close]))
+    Panel::new(
+        Kind::Trash(all.iter().map(one).collect(), 0),
+        title,
+        vec![table],
+        keys(&[("enter", "restores"), ("esc", "closes")]),
+    )
 }
 
 /// What a worktree has changed: its commits, its files and the text. Added is plain and deleted is dim, since green and red
@@ -1275,7 +1284,7 @@ fn diff(name: &str, answer: &Value) -> Panel {
     }
     let base = text(&answer["base"]);
     let title = format!("{name}: {} since {}", count(commits.len(), "commit"), &base[..base.len().min(10)]);
-    Panel::new(Kind::Text, title, parts, keys(&[("esc", "closes")]))
+    Panel::text(title, parts)
 }
 
 /// Changes a line of text as this key says.

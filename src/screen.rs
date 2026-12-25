@@ -1147,7 +1147,7 @@ fn in_the_way(blockers: &[Value]) -> Vec<Part> {
                 .enumerate()
                 .map(|(i, n)| vec![span(AMBER, if i == 0 { kind.as_str() } else { "" }), span(Ink::Text, n)]),
         );
-        let next = crate::next_step(&kind).trim_start_matches("; ");
+        let next = crate::next_step(&kind);
         if !next.is_empty() {
             rows.push(vec![Vec::new(), span(DIM, next)]);
         }

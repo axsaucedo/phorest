@@ -587,7 +587,10 @@ fn refused(no: No, text: &str, force: bool, json: bool) -> Failure {
         look::panel(To::Err, lines, number_of(blockers.len(), "reason"));
         return failed(text);
     }
-    let why = reasons(&blockers, force).into_iter().map(|(kind, names, next)| format!(". {kind}: {names}{next}"));
+    let why = reasons(&blockers, force).into_iter().map(|(kind, names, next)| {
+        let next = if next.is_empty() { String::new() } else { format!("; {next}") };
+        format!(". {kind}: {names}{next}")
+    });
     Failure(1, text.to_string() + &why.collect::<String>(), json!({ "blockers": blockers }))
 }
 
@@ -776,7 +779,7 @@ fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'st
             names += &format!(" and {} more, which --json names", b.names.len() - 10);
         }
         let next = match next_step(b.kind) {
-            "" if force => "; --force keeps it in the trash for 14 days",
+            "" if force => "--force keeps it in the trash for 14 days",
             next => next,
         };
         (b.kind, names, next)
@@ -798,21 +801,20 @@ fn named_blocker(kind: &str, name: &str) -> String {
 /// What to do about something that is in the way.
 fn next_step(kind: &str) -> &'static str {
     match kind {
-        "busy" => "; stop it or leave the folder, then run this again",
-        "locked" => "; git worktree unlock takes the lock away",
-        "nested" => "; remove that one or its worktrees elsewhere first",
-        "main" => "; the main checkout and the main branch always stay",
-        "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
-        "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
-        "unknown" => "; without an answer nothing is removed",
-        "recent" => "; wtt remove takes it also now",
+        "busy" => "stop it or leave the folder, then run this again",
+        "locked" => "git worktree unlock takes the lock away",
+        "nested" => "remove that one or its worktrees elsewhere first",
+        "main" => "the main checkout and the main branch always stay",
+        "other-disk" => "the trash is on the disk of the git folder, so it cannot be moved there in one step",
+        "missing" => "git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
+        "unknown" => "without an answer nothing is removed",
+        "recent" => "wtt remove takes it also now",
         _ => "",
     }
 }
 
 fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Line> {
     let row = |(kind, names, what): (&str, String, &str)| {
-        let what = what.trim_start_matches("; ");
         let mut row = vec![span(AMBER, kind), span(Ink::Text, names)];
         row.extend(next.then(|| span(DIM, what)));
         row

@@ -99,7 +99,7 @@ def moved_repository_relative():
     restored(p, p / "new", t["id"])
 
 
-@check("live", "in a repository with reftable a worktree comes back on its branch, with the reflog of that branch")
+@check("live", "a repository with reftable is refused by remove, clean and land in plain words, and nothing changes")
 def reftable():
     p = place("reftable")
     r = p / "r"
@@ -107,11 +107,14 @@ def reftable():
     git(r, "init", "-q", "--ref-format=reftable"), commit(r, "a.txt")
     w = worktree(r, "w", at=p / "w")
     commit(w, "mine")
-    refs, log = git(w, "for-each-ref"), git(r, "reflog", "show", "--format=%H %gs", "w")
-    t = answer(p, "remove", "w", "--force")["removed"]
-    same(answer(p, "restore", t["id"]), {"path": str(w), "branch": "w"})
-    same((git(w, "branch", "--show-current"), git(w, "for-each-ref")), ("w", refs))
-    same(git(r, "reflog", "show", "--format=%H %gs", "w"), log)
+    before = files(p)
+    said = [answer(p, *c, code=1)["error"] for c in (("remove", "w"), ("remove", "w", "--force"), ("land", "w"))]
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "w")
+    said += [str(kinds(k)) for k in answer(p, "clean", "--yes")["kept"]]
+    same([s for s in said if "reftable" not in s], [], "without the reason")
+    same(len(said), 4)
+    same({k: v for k, v in files(w).items() if before.get(f"w/{k}") != v}, {})
+    same(git(w, "branch", "--show-current"), "w")
 
 
 @check("live", "a restore in a copy of a repository changes nothing in the original")

@@ -34,3 +34,21 @@ def left_behind():
     git(w, "switch", "-q", "w")
     same(git(r, "for-each-ref", "--contains", c), "", "the fixture")
     same(kinds(answer(p, "remove", "w", code=1)), {"commits": [c]})
+
+
+@check("live", "the edits that a merge in progress put aside come back from the trash, also after gc")
+def merge_autostash():
+    p = place("merge_autostash")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    git(r, "switch", "-qc", "other"), write(r / "b.txt", "theirs\n"), git(r, "commit", "-qam", "theirs"), git(r, "switch", "-q", "main")
+    write(w / "b.txt", "ours\n"), git(w, "commit", "-qam", "ours")
+    write(w / "a.txt", "not committed\n")
+    git(w, "merge", "-q", "--autostash", "other", ok=False)
+    stash = (r / ".git/worktrees/w/MERGE_AUTOSTASH").read_text().strip()
+    t = answer(p, "remove", "w", "--force")["removed"]
+    attack(r)
+    assert not run_git_fails(r, "cat-file", "-e", stash), "git gc deleted what the merge had put aside"
+    answer(p, "restore", t["id"])
+    git(w, "merge", "--abort")
+    same((w / "a.txt").read_text(), "not committed\n")

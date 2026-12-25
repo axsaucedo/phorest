@@ -120,3 +120,65 @@ wtt list --size
 
 - **Right:** the same rows as on the screen. `robot-arm` takes 38M, as `du -sh` says too.
 - **Broken:** it differs from the screen.
+
+### 8. Start new work
+
+
+
+```sh
+wtt new coupons
+wtt go coup
+git status
+```
+
+![wtt new prints the path of the new worktree, wtt go enters it, and git status is clean](docs/walkthrough/08-new.svg)
+*The three commands, in a terminal of 110 by 30.*
+
+- **Right:** a new worktree with a branch `coupons` from an up to date main, and you are in it.
+- **Broken:** it lies outside of `.github/worktrees`, or `git status` in `shop` itself shows a new folder.
+
+### 9. Jump by a part of the name
+
+From any repository into any other. The last command matches three on purpose.
+
+```sh
+wtt go dark
+git branch --show-current
+wtt go ar
+```
+
+![wtt go dark lands on dark-mode, and wtt go ar lists three matches](docs/walkthrough/09-go.svg)
+*The three commands, in a terminal of 110 by 30.*
+
+- **Right:** the first jumps from `shop` to a worktree of `site`. The last jumps nowhere and names the three.
+- **Broken:** it picks one of several by itself.
+
+### 10. Compare from anywhere
+
+`--patch` adds the lines themselves.
+
+```sh
+wtt diff payment
+```
+
+![Two commits and three changed files of payment](docs/walkthrough/10-diff.svg)
+*`wtt diff payment`, in a terminal of 110 by 30.*
+
+- **Right:** the same commits and files as in step 5, though you stand in another repository.
+- **Broken:** the numbers differ from step 5.
+
+### 11. Never remove one with a program in it
+
+A `sleep` plays the agent here.
+
+```sh
+(wtt go robot && exec sleep 600) &
+wtt remove robot-arm --force
+kill %1
+```
+
+![wtt remove refuses with --force too, because sleep is in the folder](docs/walkthrough/11-busy.svg)
+*The three commands, in a terminal of 110 by 30.*
+
+- **Right:** `--force` does not help, and it names `sleep` with its number.
+- **Broken:** `robot-arm` is removed while the program runs.

@@ -431,6 +431,8 @@ struct Program {
     name: String,
     folder: Option<String>,
     paths: Vec<String>,
+    /// It is git's daemon that watches a worktree for changes.
+    monitor: bool,
 }
 
 /// Asks lsof once for everything, which is as fast as asking for one folder. None unless the answer is whole: lsof must
@@ -461,6 +463,8 @@ pub fn programs() -> Option<Programs> {
                 }
                 p.paths.push(value.to_string());
             }
+            // Its socket, by a name that may be relative. git starts this daemon by itself, and again when it needs it.
+            "n" if value.ends_with("fsmonitor--daemon.ipc") => p.monitor = true,
             _ => {}
         }
     }
@@ -469,7 +473,7 @@ pub fn programs() -> Option<Programs> {
     let me = std::process::id();
     parents.get(&me)?;
     let ours = |pid: u32| std::iter::successors(Some(pid), |p| parents.get(p).copied()).take(64).any(|p| p == me);
-    list.retain(|p| !ours(p.pid));
+    list.retain(|p| !ours(p.pid) && !p.monitor);
     Some(Programs { list, panes: panes().unwrap_or_default() })
 }
 

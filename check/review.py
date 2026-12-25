@@ -340,3 +340,21 @@ def both_copies():
     same(set(answer(p, "restore", t["id"], code=1)["matches"]), long)
     for word in long:
         answer(p, "restore", word)
+
+
+@check("live", "git's own fsmonitor daemon does not keep a worktree, and a removal stops it")
+def fsmonitor():
+    p = place("fsmonitor")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    git(r, "config", "core.fsmonitor", "true"), git(w, "status")
+    socket = r / ".git/worktrees/w/fsmonitor--daemon.ipc"
+    try:
+        assert not run_git_fails(w, "fsmonitor--daemon", "status"), "the fixture: no daemon"
+        same(listed(p)[str(w)]["busy"], [])
+        t = answer(p, "remove", "w")["removed"]
+        assert not socket.exists(), "the daemon still runs"
+        answer(p, "restore", t["id"])
+    finally:
+        for d in (r, w, *(in_trash(t) for t in answer(p, "trash")["trash"])):
+            d.exists() and git(d, "fsmonitor--daemon", "stop", ok=False)

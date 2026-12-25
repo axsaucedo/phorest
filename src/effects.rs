@@ -155,6 +155,9 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
 
     run(git(&repo.dir, &["worktree", "lock", "--reason", &note.reason(&repo)]).arg(&path))?;
     let unlock = || run(git(&repo.dir, &["worktree", "unlock"]).arg(&path));
+    if admin.join("fsmonitor--daemon.ipc").exists() {
+        let _ = run(&mut git(&path, &["fsmonitor--daemon", "stop"]));
+    }
     let programs = facts::programs();
     let forced = match against(facts::facts(&repo, tree, registered, programs.as_ref()), tree, mode) {
         Ok(forced) => forced,

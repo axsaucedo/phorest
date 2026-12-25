@@ -182,3 +182,49 @@ kill %1
 
 - **Right:** `--force` does not help, and it names `sleep` with its number.
 - **Broken:** `robot-arm` is removed while the program runs.
+
+### 12. Remove, and look into the trash
+
+
+
+```sh
+wtt remove payment
+wtt remove payment --force
+wtt trash
+```
+
+![The first removal is refused with four reasons, the second moves the worktree to the trash, and the trash lists it](docs/walkthrough/12-trash.svg)
+*The three commands, in a terminal of 110 by 30.*
+
+- **Right:** the first names four reasons. The second moves it and names again what is only there. The trash holds one.
+- **Broken:** the first one removes it, or the last one is empty.
+
+### 13. Get it back
+
+
+
+```sh
+wtt restore payment
+git -C $WTT_ROOT/shop/.github/worktrees/payment status --short --ignored
+```
+
+![payment is back in its place, with its edit, its untracked file and its ignored file](docs/walkthrough/13-restore.svg)
+*The two commands, in a terminal of 110 by 30.*
+
+- **Right:** the edit, the untracked file and the ignored `.env` are all back, and so is the branch.
+- **Broken:** one of the three lines is missing.
+
+### 14. Clear away what is finished
+
+
+
+```sh
+wtt clean
+wtt clean --yes
+```
+
+![wtt clean lists two worktrees that can go and one that is kept, and with --yes moves the two to the trash](docs/walkthrough/14-clean.svg)
+*The two commands, in a terminal of 110 by 30.*
+
+- **Right:** the first only shows. `cart` and `login` go, and `header` stays because somebody worked in it within the last 24 hours.
+- **Broken:** the first one removes something, or an `open` one is on the list.

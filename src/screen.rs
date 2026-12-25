@@ -1028,7 +1028,7 @@ impl Screen {
     fn table(&self, shown: &[usize], room: usize) -> Vec<Vec<Span>> {
         const LEAST: [usize; 7] = [16, 14, 8, 3, 7, 4, 18];
         const NOTES: usize = 6;
-        let rows: Vec<Vec<Vec<Span>>> = shown.iter().map(|&i| self.columns(&self.rows[i])).collect();
+        let rows: Vec<Vec<Vec<Span>>> = shown.iter().map(|&i| self.columns(&self.rows[i], room)).collect();
         let mut kept: Vec<usize> = (0..=NOTES).collect();
         for column in [4, 5, 1, 3] {
             let least = |c: usize| rows.iter().map(|r| width(&flat(&r[c]))).max().unwrap_or(0).min(LEAST[c]) + 2;
@@ -1045,7 +1045,7 @@ impl Screen {
         look::table(rows.into_iter().map(keep).collect(), &place(&[3, 5]), &place(&[0, 1, NOTES]), Some(room))
     }
 
-    fn columns(&self, row: &Row) -> Vec<Vec<Span>> {
+    fn columns(&self, row: &Row, room: usize) -> Vec<Vec<Span>> {
         let branch = row.branch.as_deref().unwrap_or("-");
         let mut all = vec![
             span(Ink::Glow, plain(&row.name)),
@@ -1068,6 +1068,10 @@ impl Screen {
         // Text of several pieces loses its end when it is cut, and here that is the least telling part.
         notes.push((Ink::Text, String::new()));
         all.push(notes);
+        if room < 90 {
+            // The details below have the whole names, and what is in the way needs the room more.
+            all[..2].iter_mut().for_each(|c| *c = look::fit(std::mem::take(c), 16));
+        }
         all
     }
 }

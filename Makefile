@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup build run test lint count holdout
+.PHONY: help setup build run picture test lint count holdout
 
 help: ## list the targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -18,6 +18,9 @@ build: ## build target/release/wtt
 
 run: build ## run wtt, for example make run ARGS="list --size"
 	@./target/release/wtt $(ARGS)
+
+picture: build $(PYTHON) ## draw the screen in several states into ./tmp/pictures, as SVG
+	@$(PYTHON) check/picture.py $(ONLY)
 
 test: build $(PYTHON) ## run the checks in check/, or only the matching ones: make test ONLY=busy
 	@$(PYTHON) check/run.py $(ONLY)

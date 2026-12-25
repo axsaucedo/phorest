@@ -72,6 +72,13 @@ def world():
 SCENES = {
     "list": [],
     "diff": [DOWN, "d", "pay with a card"],
+    "refused": [DOWN, "x", "remove checkout", "y", "stays where it is"],
+    "clean": ["c", "clean up 2"],
+    "land": [DOWN, DOWN, DOWN, "l", "land dark-mode"],
+    "trash": ["t", "trash is empty"],
+    "filter": ["/", "f", "e", "a", "t"],
+    "keys": ["?", "leaves"],
+    "new": ["n", "c", "o", "u", "p", "o", "n", "s"],
 }
 
 

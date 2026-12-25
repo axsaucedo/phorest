@@ -107,13 +107,13 @@ def reftable():
     git(r, "init", "-q", "--ref-format=reftable"), commit(r, "a.txt")
     w = worktree(r, "w", at=p / "w")
     commit(w, "mine")
-    before = files(p)
+    before = files(w)
     said = [answer(p, *c, code=1)["error"] for c in (("remove", "w"), ("remove", "w", "--force"), ("land", "w"))]
     git(r, "merge", "-q", "--no-ff", "--no-edit", "w")
     said += [str(kinds(k)) for k in answer(p, "clean", "--yes")["kept"]]
     same([s for s in said if "reftable" not in s], [], "without the reason")
     same(len(said), 4)
-    same({k: v for k, v in files(w).items() if before.get(f"w/{k}") != v}, {})
+    same(files(w), before)
     same(git(w, "branch", "--show-current"), "w")
 
 
@@ -273,3 +273,20 @@ def merge_already_gone():
     git(w, "merge", "-q", "--no-ff", "--no-commit", c), git(r, "gc", "-q", "--prune=now")
     assert run_git_fails(r, "cat-file", "-e", c), "the fixture"
     answer(p, "restore", answer(p, "remove", "w", "--force")["removed"]["id"])
+
+
+@check("live", "a purge that cannot delete the first file leaves a worktree that a restore still takes")
+def purge_not_begun():
+    p = place("purge_not_begun")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    write(w / "shut/x"), (w / "shut").chmod(0o555)
+    t = answer(p, "remove", "w", "--force")["removed"]
+    held = in_trash(t)
+    subprocess.run(["/usr/bin/chflags", "uchg", held / "shut"], check=True)
+    try:
+        assert t["id"] in answer(p, "trash", "--purge", "--days", "0", code=1)["error"]
+    finally:
+        subprocess.run(["/usr/bin/chflags", "nouchg", held / "shut"], check=True)
+    answer(p, "restore", t["id"])
+    same((w / "shut/x").read_text(), "x\n")

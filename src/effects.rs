@@ -73,6 +73,9 @@ impl<T: Into<String>> From<T> for No {
 
 /// What is in the way of a removal.
 pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No> {
+    if tree.admin.as_ref().is_some_and(|a| has_reftable(a)) {
+        return Err(format!("{REFTABLE}. git worktree remove deletes it, without a trash").into());
+    }
     let mut found = facts.blockers;
     if mode == Mode::Clean {
         found.extend(recent(tree));
@@ -84,11 +87,18 @@ pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No
     if found.iter().any(stops) { Err(No::Blocked(found)) } else { Ok(found) }
 }
 
+const REFTABLE: &str = "its repository keeps refs in the reftable format, and from there a restore would not be exact";
+
+fn has_reftable(admin: &Path) -> bool {
+    admin.join("reftable").exists()
+}
+
 /// Did its HEAD move in the last day?
 pub fn recent(tree: &Tree) -> Option<Blocker> {
     let name = match last_move(&tree.admin.as_ref()?.join("logs/HEAD")).map(|then| now() - then) {
         Some(ago) if ago >= DAY => return None,
         Some(ago) => format!("its HEAD moved {} hours ago", ago.max(0) / 3600),
+        None if has_reftable(tree.admin.as_ref()?) => REFTABLE.to_string(),
         None => "it is not known when its HEAD moved".to_string(),
     };
     Some(Blocker { kind: "recent", names: vec![name] })

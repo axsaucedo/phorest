@@ -436,9 +436,9 @@ fn go(args: &Args) -> Result<(), Failure> {
 }
 
 /// A program cannot change the folder of the shell that started it, a function can. What `wtt go` prints is not always a
-/// folder: with --json or --help it is shown as it is.
+/// folder: with --json or --help it is shown as it is. The screen prints nothing when no worktree is chosen.
 const SHELL: &str = r#"wtt() {
-  if [[ $1 != go ]]; then
+  if (( $# )) && [[ $1 != go ]]; then
     command wtt "$@"
     return
   fi
@@ -446,7 +446,7 @@ const SHELL: &str = r#"wtt() {
   out=$(command wtt "$@") || { local code=$?; [[ -n $out ]] && print -r -- "$out"; return $code; }
   if [[ -d $out ]]; then
     builtin cd -- "$out"
-  else
+  elif [[ -n $out ]]; then
     print -r -- "$out"
   fi
 }"#;

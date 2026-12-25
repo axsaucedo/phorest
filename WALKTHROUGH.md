@@ -228,3 +228,61 @@ wtt clean --yes
 
 - **Right:** the first only shows. `cart` and `login` go, and `header` stays because somebody worked in it within the last 24 hours.
 - **Broken:** the first one removes something, or an `open` one is on the list.
+
+### 15. Bring main up to date everywhere
+
+
+
+```sh
+wtt update
+```
+
+![shop is current, site moved forward by one commit, factory is blocked by an edit in prices.txt](docs/walkthrough/15-update.svg)
+*`wtt update`, in a terminal of 110 by 30.*
+
+- **Right:** `site` moves by one commit. `factory` cannot, and it names the file whose edit is in the way. That edit is untouched.
+- **Broken:** it says nothing about `factory`, or `work/factory/prices.txt` has lost the line `nuts 2`.
+
+### 16. Land a branch
+
+
+
+```sh
+wtt land receipts
+git -C $WTT_ROOT/shop --no-pager log --graph --oneline -5
+```
+
+![receipts is merged with a merge commit and moved to the trash, and git log shows the merge](docs/walkthrough/16-land.svg)
+*The two commands, in a terminal of 110 by 30.*
+
+- **Right:** a real merge commit on main, the worktree in the trash, and nothing pushed.
+- **Broken:** the history is a straight line, or `origin/main` has moved too.
+
+### 17. Feed it to a script
+
+Every command but `shell` takes `--json`.
+
+```sh
+wtt list --json | python3 -m json.tool | head -24
+```
+
+![The start of the list as JSON, one object for each worktree](docs/walkthrough/17-json.svg)
+*The command, in a terminal of 110 by 30.*
+
+- **Right:** plain JSON without a colour code, with `finished`, `busy` and `blockers` for each worktree.
+- **Broken:** `json.tool` complains.
+
+### 18. See the look outside of ph, and without it
+
+
+
+```sh
+(unset PH_PANE; wtt list)
+NO_COLOR=1 wtt list
+```
+
+![The same list twice, first in turning purple, blue and pink, then as plain text without a frame](docs/walkthrough/18-colours.svg)
+*The two commands, in a terminal of 110 by 30.*
+
+- **Right:** the first turns through purple, blue and pink, for terminals without the shader of ph. The second has no colour and no frame, as in a pipe.
+- **Broken:** the second one still has colour.

@@ -177,7 +177,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     }
     let changed = || -> Result<(), String> {
         point(admin, &at, &note)?;
-        keep(&repo, &at, &note)?;
+        keep(&repo, &at, admin, &note)?;
         if let Some(head) = note.head.as_ref().filter(|_| note.attached) {
             run(&mut git(&at, &["update-ref", "--no-deref", "HEAD", head, head]))?;
         }
@@ -432,14 +432,15 @@ fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
     Ok(())
 }
 
-/// Holds the commits that only a private ref or the branch of a stopped rebase has, each by an ordinary ref, because
+/// Holds the commits that only a private ref, the branch of a stopped rebase or the reflog of a detached HEAD has, each by an ordinary ref, because
 /// `git gc` does not count the private refs of a linked worktree.
-fn keep(repo: &Repo, at: &Path, note: &Note) -> Result<(), String> {
+fn keep(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String> {
     let private = ["refs/worktree", "refs/bisect", "refs/rewritten"];
     let list = git::read(git(at, &["for-each-ref", "--format=%(objectname)"]).args(private));
     let mut commits: Vec<String> =
         git::text(&list.ok_or("git for-each-ref failed")?).lines().map(String::from).collect();
     commits.extend(note.tip.clone());
+    commits.extend(facts::left_behind(at, admin).ok_or("git rev-list failed")?);
     commits.sort();
     commits.dedup();
     commits.retain(|c| note.head.as_ref() != Some(c));

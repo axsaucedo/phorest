@@ -226,6 +226,26 @@ fn modules(dir: &Path) -> Vec<PathBuf> {
     folders.flat_map(|d| if d.join("HEAD").exists() { vec![d] } else { modules(&d) }).collect()
 }
 
+/// The commits that a checkout moved away from while HEAD was detached, as far as git still has them. The reflog knows
+/// more, but an amended or rebased commit has a successor.
+pub fn left_behind(path: &Path, admin: &Path) -> Option<Vec<String>> {
+    let log = text(&fs::read(admin.join("logs/HEAD")).unwrap_or_default());
+    let from = |l: &str| {
+        let (old, message) = (l.split(' ').next()?, l.split_once('\t')?.1);
+        // While HEAD is on a branch the name of that stands here.
+        let detached = message.strip_prefix("checkout: moving from ")?.split(' ').next()? == old;
+        detached.then(|| old.to_string())
+    };
+    let mut commits: Vec<String> = log.lines().filter_map(from).collect();
+    commits.sort();
+    commits.dedup();
+    if commits.is_empty() {
+        return Some(commits);
+    }
+    let there = read(git(path, &["rev-list", "--no-walk", "--ignore-missing"]).args(commits))?;
+    Some(text(&there).lines().map(str::to_string).collect())
+}
+
 /// The commits that go when this worktree and its branch go: those of HEAD, of the branch, and of the refs that belong
 /// to the worktree alone, without those of another local branch, a tag or origin's main.
 fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
@@ -236,6 +256,7 @@ fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
     args.extend(branch.map(|b| format!("refs/heads/{b}")));
     let dir = if tree.admin.is_some() {
         args.extend(["worktree", "bisect", "rewritten"].map(|r| format!("--glob=refs/{r}")));
+        args.extend(tree.admin.as_ref().map_or(Some(Vec::new()), |a| left_behind(&tree.path, a))?);
         &tree.path
     } else if args.len() == 1 {
         return Some(Vec::new());

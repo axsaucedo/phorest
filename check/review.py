@@ -208,3 +208,23 @@ def nothing_held_after():
     same(git(r, "for-each-ref"), before)
     answer(p, "remove", "w", "--force"), answer(p, "trash", "--purge", "--days", "0")
     same(git(r, "for-each-ref", "refs/wtt"), "")
+
+
+@check("live", "amended and rebased commits block nothing, and one left behind on a detached HEAD survives in the trash")
+def left_behind_or_rewritten():
+    p = place("left_behind_or_rewritten")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    commit(w, "mine"), git(w, "commit", "-q", "--amend", "-m", "again")
+    commit(r, "main.txt"), git(w, "rebase", "-q", "main")
+    git(w, "switch", "-q", "--detach"), git(w, "switch", "-q", "w")
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "w")
+    same(listed(p)[str(w)]["blockers"], [])
+    git(r, "config", "gc.reflogExpire", "now"), git(r, "config", "gc.reflogExpireUnreachable", "now")
+    git(w, "switch", "-q", "--detach")
+    c = commit(w, "left")
+    git(w, "switch", "-q", "w")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    git(r, "gc", "-q", "--prune=now")
+    assert not run_git_fails(r, "cat-file", "-e", c), "git gc deleted it"
+    answer(p, "restore", t["id"])

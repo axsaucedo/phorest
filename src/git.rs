@@ -338,12 +338,10 @@ pub fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
 }
 
 /// The shared git folders of the repositories below the roots.
-pub fn walk(roots: &OsStr) -> Vec<PathBuf> {
+pub fn walk(roots: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let mut todo: Vec<PathBuf> = env::split_paths(roots)
-        .filter(|r| !r.as_os_str().is_empty())
-        .filter_map(|r| fs::canonicalize(r).ok())
-        .collect();
+    let mut todo: Vec<PathBuf> =
+        roots.filter(|r| !r.as_os_str().is_empty()).filter_map(|r| fs::canonicalize(r).ok()).collect();
     while let Some(dir) = todo.pop() {
         if dir.join(".git").is_dir() {
             found.extend(fs::canonicalize(dir.join(".git")));

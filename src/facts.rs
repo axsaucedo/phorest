@@ -132,7 +132,7 @@ fn blockers(
     // Our own lock is that of a removal or restore that was cut off, and running it again is the way out.
     add("locked", tree.locked.iter().filter(|_| tree.note.is_none()).map(reason).collect());
     let inside = registered.iter().filter(|p| p.starts_with(&tree.path) && **p != tree.path);
-    add("nested", inside.map(|p| p.to_string_lossy().into_owned()).collect());
+    let mut nested: Vec<PathBuf> = inside.map(|p| p.to_path_buf()).collect();
 
     if let Some(admin) = &tree.admin {
         let disk = |p: &Path| fs::metadata(p).ok().map(|m| m.dev());
@@ -155,7 +155,18 @@ fn blockers(
                 let set_up = |s: &String| git::pointer(&tree.path.join(s).join(".git"), "gitdir: ");
                 let set_up: Vec<_> = submodules.iter().filter_map(set_up).collect();
                 let all = admin.join("modules");
-                let down = modules(&all).into_iter().filter(|m| !set_up.contains(m));
+                let modules = modules(&all);
+                // The main checkout never goes, and all worktrees may lie in it.
+                if !tree.main_checkout {
+                    let folders = status.iter().flat_map(|s| s.untracked.iter().chain(&s.ignored));
+                    let folders = folders.filter(|f| f.ends_with('/')).map(|f| tree.path.join(f));
+                    let own = submodules.iter().map(|s| tree.path.join(s)).filter(|s| s.join(".git").is_dir());
+                    let inside = git::walk(folders.chain(own)).into_iter().chain(modules.iter().cloned());
+                    let inside = inside.filter(|r| has_worktrees_outside(r, &tree.path));
+                    nested
+                        .extend(inside.map(|r| if r.ends_with(".git") { r.parent().unwrap_or(&r).into() } else { r }));
+                }
+                let down = modules.into_iter().filter(|m| !set_up.contains(m));
                 submodules.extend(down.filter_map(|m| Some(text(m.strip_prefix(&all).ok()?.as_os_str().as_bytes()))));
                 add("hidden", hidden);
                 add("submodule", submodules);
@@ -165,6 +176,7 @@ fn blockers(
     } else {
         add("missing", vec![here]);
     }
+    add("nested", nested.iter().map(|p| p.to_string_lossy().into_owned()).collect());
     match only_here(repo, tree, state) {
         Some(commits) => add("commits", commits),
         None => unknown.push("which commits are only here: git rev-list failed"),
@@ -222,6 +234,12 @@ fn index(path: &Path) -> Option<(Vec<String>, Vec<String>)> {
     Some((hidden, submodules))
 }
 
+/// Does this repository, which lies in `tree`, have a worktree that does not? That one breaks when the repository moves.
+fn has_worktrees_outside(common: &Path, tree: &Path) -> bool {
+    let linked = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten();
+    linked.filter_map(|e| git::pointer(&e.path().join("gitdir"), "")).any(|w| !w.starts_with(tree))
+}
+
 /// The git folders of submodules, which stay when a submodule is taken down. One below another counts with that.
 fn modules(dir: &Path) -> Vec<PathBuf> {
     let folders = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
@@ -238,7 +256,11 @@ pub fn left_behind(path: &Path, admin: &Path) -> Option<Vec<String>> {
         let detached = message.strip_prefix("checkout: moving from ")?.split(' ').next()? == old;
         detached.then(|| old.to_string())
     };
-    let mut commits: Vec<String> = log.lines().filter_map(from).collect();
+    still_there(path, log.lines().filter_map(from).collect())
+}
+
+/// Those of these commits that git has not deleted.
+pub fn still_there(path: &Path, mut commits: Vec<String>) -> Option<Vec<String>> {
     commits.sort();
     commits.dedup();
     if commits.is_empty() {

@@ -183,7 +183,8 @@ fn repos(only: Option<&PathBuf>, all: bool) -> Result<Vec<Repo>, Failure> {
         Some(p) => vec![git::discover(p).ok_or_else(|| failed(format!("{}: no repository there", p.display())))?],
         None => {
             let home = || env::home_dir().map(|h| h.join("Programming").into_os_string());
-            let mut found = git::walk(&env::var_os("WTT_ROOT").or_else(home).unwrap_or_default());
+            let roots = env::var_os("WTT_ROOT").or_else(home).unwrap_or_default();
+            let mut found = git::walk(env::split_paths(&roots));
             found.extend(env::current_dir().ok().and_then(|d| git::discover(&d)));
             found
         }
@@ -728,7 +729,7 @@ fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'st
         let next = match b.kind {
             "busy" => "; stop it or leave the folder, then run this again",
             "locked" => "; git worktree unlock takes the lock away",
-            "nested" => "; remove that one first",
+            "nested" => "; remove that one or its worktrees elsewhere first",
             "main" => "; the main checkout and the main branch always stay",
             "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
             "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",

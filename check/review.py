@@ -244,3 +244,18 @@ def merge_in_trash():
     answer(p, "restore", t["id"])
     write(w / "b.txt", "both\n"), git(w, "commit", "-qam", "merged")
     same((w / "a.txt").read_text(), "not committed\n")
+
+
+@check("live", "a repository inside is named as nested when it has worktrees elsewhere, wherever it lies, and else not")
+def repository_inside_named():
+    p = place("repository_inside_named")
+    r = repo(p / "r")
+    w = worktree(r, "w", at=p / "w")
+    a, b, _ = repo(w / "a"), repo(w / "logs/deep/b"), repo(w / "c")
+    for n, x in zip("ab", (a, b)):
+        worktree(x, n, at=p / f"outside-{n}")
+    same(set(kinds(listed(p)[str(w)])["nested"]), {str(a), str(b)})
+    same(set(kinds(answer(p, "remove", w, "--force", code=1))), {"nested", "untracked", "ignored"})
+    for n, x in zip("ab", (a, b)):
+        git(x, "worktree", "remove", p / f"outside-{n}")
+    answer(p, "remove", w, "--force")

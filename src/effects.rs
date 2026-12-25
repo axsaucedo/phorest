@@ -263,10 +263,15 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
                  then run this again"
             ));
         }
-        let clash = |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/"));
+        // Two names that differ only in case share one file on this disk, and git does not always notice.
+        let one_file = |o: &str| now.is_none() && o.to_lowercase() == branch.to_lowercase();
+        let clash =
+            |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/")) || one_file(o);
         if let Some(other) = refs.keys().find(clash) {
             return Err(format!(
-                "git cannot have the branch {branch} beside the branch {other}. Rename that one, then run this again"
+                "git cannot have the branch {branch} beside the branch {other}. Rename that one with \
+                 git -C '{}' branch -m '{other}' NEW-NAME, then run this again",
+                repo.path.display()
             ));
         }
     }

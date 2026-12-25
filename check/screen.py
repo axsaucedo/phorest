@@ -109,15 +109,17 @@ class Terminal:
         return next((l.split(BAR, 1)[1] for l in self.screen.display if BAR in l), "")
 
     def select(self, name):
-        """Moves down until this one is selected."""
-        self.until(self.selected)
-        for _ in range(50):
-            if self.selected().split()[0] == name:
-                return
-            was = self.selected()
-            self.press("j")
-            self.until(lambda: self.selected() not in ("", was))
-        raise AssertionError(f"{name} cannot be reached\n{self.text()}")
+        """Moves until this one is selected. Its line is on the screen."""
+        first = lambda l: l.lstrip("│▌ ").split(" ")[0]
+        self.until(lambda: self.selected() and any(first(l) == name for l in self.screen.display))
+        lines = self.screen.display
+        steps = [first(l) for l in lines].index(name) - next(y for y, l in enumerate(lines) if BAR in l)
+        for _ in range(abs(steps)):
+            if first(self.selected()) != name:
+                was = self.selected()
+                self.press("j" if steps > 0 else "k")
+                self.until(lambda: self.selected() not in ("", was))
+        same(first(self.selected()), name)
 
     def end(self):
         """Waits for the program to leave, and gives its exit code."""

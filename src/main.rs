@@ -18,7 +18,6 @@ use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
 const USAGE: [(&str, &str); 13] = [
@@ -292,7 +291,6 @@ fn list_lines(all: &[&Facts], sizes: bool) -> Vec<Line> {
 
 /// How far a worktree is: its state, its age, and its commits against main.
 fn progress(w: &Facts) -> [Vec<Span>; 3] {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let number = |sign, n: Option<u64>| match n {
         Some(0) => (DIM, format!("{sign}0")),
         n => (Ink::Text, n.map_or("?".to_string(), |n| format!("{sign}{n}"))),
@@ -305,7 +303,7 @@ fn progress(w: &Facts) -> [Vec<Span>; 3] {
     };
     [
         span(ink, state),
-        span(DIM, w.committed.map_or("?".into(), |c| age(now - c))),
+        span(DIM, age(w.committed)),
         vec![number('+', w.ahead), (Ink::Text, " ".into()), number('-', w.behind)],
     ]
 }
@@ -353,8 +351,8 @@ fn notes(w: &Facts) -> Vec<Span> {
     out
 }
 
-/// How long ago, in the largest unit that fits.
-fn age(seconds: i64) -> String {
+/// How long ago that was, in the largest unit that fits.
+fn age(then: Option<i64>) -> String {
     const UNITS: [(i64, i64, &str); 6] = [
         (3600, 60, "m"),
         (86400, 3600, "h"),
@@ -363,6 +361,8 @@ fn age(seconds: i64) -> String {
         (365 * 86400, 30 * 86400, "mo"),
         (i64::MAX, 365 * 86400, "y"),
     ];
+    let Some(then) = then else { return "?".into() };
+    let seconds = effects::now() - then;
     if seconds < 60 {
         return "now".into();
     }
@@ -633,12 +633,11 @@ fn trash(args: &Args) -> Result<(), Failure> {
     if args.json {
         return Err(failure);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let row = |t: &Trashed| {
         vec![
             span(Ink::Glow, plain(&t.id)),
             span(Ink::Text, plain(t.branch.as_deref().unwrap_or("-"))),
-            span(DIM, t.time.map_or("?".into(), |then| age(now - then))),
+            span(DIM, age(t.time)),
             span(Ink::Text, t.size.map_or("?".into(), human)),
             span(DIM, short(&t.path)),
         ]

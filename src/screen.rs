@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use std::{env, panic, process, thread};
 
 /// Where the screen is drawn. Not stdout, which gets only the chosen path.
@@ -1218,7 +1218,6 @@ fn in_trash(all: &[Value]) -> Panel {
         let empty = Part::Row(span(Ink::Text, "the trash is empty"));
         return Panel::new(Kind::Text, "trash".into(), vec![empty], keys(&[close]));
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let name = |t: &Value| {
         let path = t["path"].as_str().unwrap_or_default();
         let inside = path.strip_prefix(&format!("{}/.github/worktrees/", t["repo"].as_str().unwrap_or_default()));
@@ -1228,7 +1227,7 @@ fn in_trash(all: &[Value]) -> Panel {
         vec![
             span(Ink::Glow, plain(&name(t))),
             span(Ink::Text, t["branch"].as_str().map_or("-".into(), plain)),
-            span(DIM, t["time"].as_i64().map_or("?".into(), |then| age(now - then))),
+            span(DIM, age(t["time"].as_i64())),
             span(Ink::Text, t["size"].as_u64().map_or("?".into(), human)),
             span(DIM, short(t["path"].as_str().unwrap_or_default())),
         ]

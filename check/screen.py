@@ -661,6 +661,37 @@ def screen_own_programs():
         assert b"/trash" not in there() and b"screen_own_programs" not in there(), "nothing of it runs on"
 
 
+@check("live", "the list says what git and du say: branch, age, commits ahead and behind, changes, finished or not, and the size")
+def screen_facts():
+    p = place("screen_facts")
+    r = repo(p / "r")
+    squashed(r, "squashed", "squashed")
+    ahead = worktree(r, "ahead", "-b", "feat/ahead")
+    commit(ahead, "x"), commit(ahead, "y")
+    write(ahead / "big", "z" * 3_000_000), write(ahead / "a.txt", "changed\n")
+    commit(r, "later")
+    merged = worktree(r, "merged")
+    commit(merged, "m"), git(r, "merge", "-q", "--no-ff", "-m", "merge", "merged")
+    fresh = worktree(r, "fresh")
+    subprocess.run(["git", "-C", str(fresh), "checkout", "-q", "--detach"], check=True)
+    with Terminal(p, size=(130, 24)) as t:
+        settled(t)
+        for tree in (ahead, merged, fresh, r / ".github/worktrees/squashed"):
+            line = next(l for l in t.text().split("\n") if re.match(f"│[▌ ]{tree.name} ", l))
+            behind, front = git(r, "rev-list", "--left-right", "--count", f"main...{git(tree, 'rev-parse', 'HEAD')}").split()
+            branch = git(tree, "branch", "--show-current") or "detached"
+            du = int(subprocess.run(["/usr/bin/du", "-sk", str(tree)], capture_output=True, text=True, check=True).stdout.split()[0])
+            size = f"{du / 1024:.1f}M" if du >= 1000 else f"{du}K"
+            for fact in (branch, f"+{front}", f"-{behind}", size):
+                assert fact in line, (fact, line)
+        words = [re.sub("[│▌]", " ", l).split()[:3] for l in t.text().split("\n")]
+        assert ["merged"] * 3 in words and ["squashed"] * 3 in words, words
+        changed = [l for l in git(ahead, "status", "--porcelain").split("\n") if l[:2].strip() == "M"]
+        untracked = [l for l in git(ahead, "status", "--porcelain").split("\n") if l[:2] == "??"]
+        line = t.line("feat/ahead")
+        assert " open " in line and f"{len(changed)} changed" in line and f"{len(untracked)} untracked" in line, line
+
+
 # What is drawn
 
 

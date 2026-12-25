@@ -1,6 +1,6 @@
 //! What wtt knows about a worktree.
 
-use crate::git::{CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
+use crate::git::{self, CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -151,7 +151,12 @@ fn blockers(
             unknown.push("which files changed: git status failed or could not open a folder");
         }
         match index(&tree.path) {
-            Some((hidden, submodules)) => {
+            Some((hidden, mut submodules)) => {
+                let set_up = |s: &String| git::pointer(&tree.path.join(s).join(".git"), "gitdir: ");
+                let set_up: Vec<_> = submodules.iter().filter_map(set_up).collect();
+                let all = admin.join("modules");
+                let down = modules(&all).into_iter().filter(|m| !set_up.contains(m));
+                submodules.extend(down.filter_map(|m| Some(text(m.strip_prefix(&all).ok()?.as_os_str().as_bytes()))));
                 add("hidden", hidden);
                 add("submodule", submodules);
             }
@@ -213,6 +218,12 @@ fn index(path: &Path) -> Option<(Vec<String>, Vec<String>)> {
         }
     }
     Some((hidden, submodules))
+}
+
+/// The git folders of submodules, which stay when a submodule is taken down. One below another counts with that.
+fn modules(dir: &Path) -> Vec<PathBuf> {
+    let folders = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    folders.flat_map(|d| if d.join("HEAD").exists() { vec![d] } else { modules(&d) }).collect()
 }
 
 /// The commits that go when this worktree and its branch go: those of HEAD, of the branch, and of the refs that belong

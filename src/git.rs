@@ -373,7 +373,7 @@ pub fn discover(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The path a git folder's one-line file points to, which may be relative to that file.
-fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
+pub fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
     let b = fs::read(file).ok()?;
     let p = path(b.strip_prefix(prefix.as_bytes())?);
     fs::canonicalize(file.parent()?.join(p)).ok()

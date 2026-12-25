@@ -610,3 +610,34 @@ def screen_land():
             t.until(lambda: "reading" not in t.text())
         same(git(r, "rev-parse", "main"), main)
         assert odd.exists() and has_branch(r, "odd")
+
+
+@check("live", "u brings main up to date in every repository, and tells where it cannot and why")
+def screen_update():
+    p = cloned("screen_update")
+    r, lone = p / "r", repo(p / "lone")
+    worktree(r, "w")
+    tip = push(p, {"theirs": "x\n"})
+    git(p, "clone", "-q", p / "origin.git", p / "split")
+    git(p / "split", "reset", "-q", "--hard", "HEAD~"), commit(p / "split", "own")
+    stuck = git(p / "split", "rev-parse", "main")
+    with Terminal(p) as t:
+        t.until(lambda: t.line("w", "new"))
+        t.press("u"), t.until("update main"), t.press("n"), t.gone("update main")
+        assert git(r, "rev-parse", "main") != tip
+        t.press("u"), t.until("update main"), t.press("y")
+        t.until(lambda: t.line("/r", "updated", "1 commit"))
+        assert t.line("/split", "diverged") and t.line("/lone", "no-remote"), t.text()
+        same((git(r, "rev-parse", "main"), git(p / "split", "rev-parse", "main")), (tip, stuck))
+        same(git(r, "status", "--porcelain"), "")
+        t.press(ESCAPE), t.gone("diverged")
+        t.until(lambda: t.line("w", "new", "-1"))
+
+
+@check("rule", "? names every key of ADR-002")
+def screen_keys_all():
+    p = place("screen_keys_all")
+    with Terminal(p) as t:
+        t.press("?"), t.until("filters by")
+        rows = [l.strip(" │").split() for l in t.screen.display if l.count("│") == 4]
+        same({r[0] for r in rows if r} >= {"j", "enter", "/", "d", "n", "x", "c", "l", "u", "t", "?", "esc", "q"}, True, t.text())

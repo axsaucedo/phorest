@@ -63,6 +63,7 @@ enum What {
     Finished,
     New,
     Clean,
+    Land,
     Remove,
     Restore,
 }
@@ -74,6 +75,7 @@ impl What {
             What::New => "making",
             What::Remove => "removing",
             What::Clean => "cleaning up",
+            What::Land => "landing",
             What::Restore => "restoring",
             What::Diff | What::Trash | What::Finished => "",
         }
@@ -454,7 +456,20 @@ impl Screen {
                 }
                 self.settle();
             }
-            News::Facts(reading, i, facts) if reading == wanted => self.rows[i].facts = Some(*facts),
+            News::Facts(reading, i, facts) if reading == wanted => {
+                self.rows[i].facts = Some(*facts);
+                // A question about this very worktree says what is now known to be in the way.
+                if let Some(Panel { kind: Kind::Ask(what, _, args), .. }) = &self.panel
+                    && args.last().is_some_and(|a| *a == *self.rows[i].path)
+                    && self.chosen.as_ref() == Some(&self.rows[i].path)
+                {
+                    match what {
+                        What::Remove => self.ask_remove(),
+                        What::Land => self.ask_land(),
+                        _ => {}
+                    }
+                }
+            }
             News::Size(reading, i, size) if reading == wanted => self.rows[i].size = Some(size),
             News::Read(reading) if reading == wanted => {
                 self.reading = false;
@@ -526,6 +541,7 @@ impl Screen {
                 self.filter.clear();
                 said(name, if what == What::New { " is made, enter goes there" } else { " is back in its place" })
             }
+            What::Land => said(name, " has landed and is in the trash, nothing is pushed"),
             What::Clean => {
                 said(&count(list(&answer["removed"]).len(), "worktree"), " in the trash, t brings them back")
             }
@@ -566,6 +582,29 @@ impl Screen {
             parts,
             "removes it",
         );
+    }
+
+    fn ask_land(&mut self) {
+        let Some(row) = self.row() else { return };
+        let (name, path) = (plain(&row.name), row.path.clone());
+        let branch = plain(row.branch.as_deref().unwrap_or("-"));
+        let ahead =
+            row.facts.as_ref().and_then(|f| f.ahead).map(|n| format!(" with its {}", count(n as usize, "commit")));
+        let mut parts = vec![
+            Part::Row(span(DIM, short(&row.repo))),
+            Part::Text(
+                Ink::Text,
+                format!(
+                    "Main is brought up to date, {branch} is merged{} with a merge commit.",
+                    ahead.unwrap_or_default()
+                ),
+            ),
+            Part::Text(Ink::Text, "Then the worktree moves to the trash. Nothing is pushed.".into()),
+        ];
+        // The commits that only it has are what lands.
+        let blockers = row.facts.iter().flat_map(|f| &f.blockers).filter(|b| b.kind != "commits");
+        parts.extend(in_the_way(list(&json!(blockers.collect::<Vec<_>>()))));
+        self.ask(What::Land, &name, &["land".as_ref(), path.as_os_str()], format!("land {name}"), parts, "lands it");
     }
 
     fn ask_restore(&mut self, [id, name, path]: [String; 3]) {
@@ -645,6 +684,7 @@ impl Screen {
             KeyCode::Char('/') => self.typing = true,
             KeyCode::Char('n') if self.idle() => self.panel = Some(new(String::new())),
             KeyCode::Char('x') if self.idle() => self.ask_remove(),
+            KeyCode::Char('l') if self.idle() => self.ask_land(),
             KeyCode::Char('c') if self.idle() => {
                 READING.fetch_add(1, Ordering::Relaxed);
                 self.wait(What::Finished, "finished worktrees", &["clean".as_ref()]);
@@ -946,13 +986,14 @@ impl Screen {
     }
 }
 
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 12] = [
     ("j k", "or the arrows, move"),
     ("enter", "leaves and goes to the worktree"),
     ("/", "filters by a part of REPO/NAME or branch"),
     ("d", "shows what it changed since it left main"),
     ("n", "makes a new one from an up to date main"),
     ("x", "moves it to the trash"),
+    ("l", "lands it: merges it into main and removes it"),
     ("c", "cleans up the finished ones, in every repository"),
     ("t", "shows the trash, and enter restores there"),
     ("?", "shows the keys"),

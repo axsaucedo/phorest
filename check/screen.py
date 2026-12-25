@@ -641,3 +641,43 @@ def screen_keys_all():
         t.press("?"), t.until(lambda: t.line("│ q"))
         rows = [l.strip(" │").split() for l in t.screen.display if l.count("│") == 4]
         same({r[0] for r in rows if r} >= {"j", "enter", "/", "d", "n", "x", "c", "l", "u", "t", "?", "esc", "q"}, True, t.text())
+
+
+# What is drawn
+
+
+@check("rule", "the last line names the keys that make sense right now, as many as fit, and what goes on")
+def screen_foot():
+    p = place("screen_foot")
+    r = repo(p / "r")
+    foot = lambda t: t.screen.display[-1]
+    with Terminal(p, cwd=r, size=(130, 12)) as t:
+        t.until(lambda: "n new" in foot(t))
+        assert not re.search("enter|diff|remove|land|filter", foot(t)), "there is nothing to do that with"
+        commit(worktree(r, "open"), "x"), worktree(r, "fresh")
+        t.press("n"), t.until("new worktree"), t.press("a", ENTER), t.until(lambda: t.line("y", "makes it")), t.press("y")
+        t.until(lambda: all(k in foot(t) for k in ("enter", "d diff", "x remove", "/ filter", "? keys")))
+        t.select("open"), t.until(lambda: "l land" in foot(t))
+        t.select("fresh"), t.until(lambda: "l land" not in foot(t)), "without a commit there is nothing to land"
+        assert "c clean" not in foot(t)
+        git(r, "merge", "-q", "--no-ff", "--no-edit", "open")
+        t.press("u"), t.until("update main"), t.press("y"), t.until("main moved"), t.press(ESCAPE)
+        t.until(lambda: "c clean" in foot(t))
+        t.press("/"), t.until(lambda: "esc" in foot(t) and "diff" not in foot(t))
+        t.press(ESCAPE)
+        for columns in (100, 80, 60, 40):
+            t.resize(columns, 12)
+            t.until(lambda: len(foot(t)) == columns and "? keys" in foot(t) and foot(t).endswith("╯"))
+
+
+@check("live", "below the list stands the whole path of the selected one, with the names of what is in the way")
+def screen_detail():
+    p = place("screen_detail")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    write(w / "loose one"), commit(w, "x"), write(w / "a.txt", "edit\n")
+    with Terminal(p, size=(200, 24)) as t:
+        t.until(lambda: t.line("untracked loose one") and t.line("changed a.txt"))
+        assert t.line(f"│ {w} ") and t.line("commits " + git(w, "rev-parse", "HEAD")[:7])
+        t.resize(200, 10)
+        t.until(lambda: not t.line("loose one") and t.line("w", "open"))

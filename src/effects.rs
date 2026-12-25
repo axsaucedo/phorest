@@ -194,7 +194,9 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         if let Ok(log) = fs::read(common.join("logs").join(&full)) {
             put(admin, &admin.join(REFLOG), &log).map_err(half)?;
         }
-        let other = repo.trees.iter().find(|t| t.path != path && t.branch.as_ref() == Some(branch));
+        // Read again: since HEAD let go of the branch, git lets anybody check it out.
+        let now = git::open(common).map_err(half)?;
+        let other = now.trees.iter().find(|t| t.path != path && t.branch.as_ref() == Some(branch));
         branch_stays = match other {
             Some(t) => Some(format!("the branch {branch} stays, {} has it too", t.path.display())),
             None => run(&mut git(&repo.dir, &["update-ref", "-d", &full, tip]))

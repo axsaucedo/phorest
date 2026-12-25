@@ -350,7 +350,7 @@ fn holds(log: &[u8], old: &[u8]) -> bool {
 pub fn list(repo: &Repo, sizes: bool) -> Vec<Trashed> {
     let one = |t: &Tree| {
         let note = t.note.clone().unwrap_or_default();
-        Trashed { size: if sizes { facts::size(&t.path) } else { None }, ..trashed(repo, &t.path, &note) }
+        Trashed { size: if sizes { facts::size(&t.path, || true) } else { None }, ..trashed(repo, &t.path, &note) }
     };
     repo.trash.iter().map(one).collect()
 }

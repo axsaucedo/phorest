@@ -345,7 +345,7 @@ fn read(reading: usize, tell: Sender<News>) {
     git::parallel(&trees, |(i, (_, t))| {
         let _gate = GATE.read();
         if wanted() {
-            let _ = tell.send(News::Size(reading, *i, facts::size_while(&t.path, wanted)));
+            let _ = tell.send(News::Size(reading, *i, facts::size(&t.path, wanted)));
         }
     });
     let _ = tell.send(News::Read(reading));

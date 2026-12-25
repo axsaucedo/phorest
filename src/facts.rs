@@ -102,15 +102,12 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
     }
 }
 
-/// Bytes on disk. du says nothing useful when it could not look into a folder, and fails then.
-pub fn size(path: &Path) -> Option<u64> {
-    kilobytes(&read(&mut du(path))?)
-}
-
-/// The same for the screen, which stops a du that nobody waits for any more: it can take minutes, and it stands in the
-/// worktree like any program.
-pub fn size_while(path: &Path, wanted: impl Fn() -> bool) -> Option<u64> {
-    let mut du = du(path).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+/// Bytes on disk. du says nothing useful when it could not look into a folder, and fails then. The screen stops one that
+/// nobody waits for any more: it can take minutes, and it stands in the worktree like any program.
+pub fn size(path: &Path, wanted: impl Fn() -> bool) -> Option<u64> {
+    let mut du = Command::new("du");
+    du.args(["-s", "-k"]).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut du = du.spawn().ok()?;
     while du.try_wait().ok()?.is_none() {
         if !wanted() {
             let _ = du.kill();
@@ -118,17 +115,7 @@ pub fn size_while(path: &Path, wanted: impl Fn() -> bool) -> Option<u64> {
         thread::sleep(Duration::from_millis(10));
     }
     let out = du.wait_with_output().ok().filter(|o| o.status.success())?;
-    kilobytes(&out.stdout)
-}
-
-fn du(path: &Path) -> Command {
-    let mut c = Command::new("du");
-    c.args(["-s", "-k"]).arg(path).stdin(Stdio::null());
-    c
-}
-
-fn kilobytes(said: &[u8]) -> Option<u64> {
-    text(said).split_whitespace().next()?.parse::<u64>().ok().map(|k| k * 1024)
+    text(&out.stdout).split_whitespace().next()?.parse::<u64>().ok().map(|k| k * 1024)
 }
 
 fn blockers(

@@ -242,7 +242,7 @@ fn list(args: &Args) -> Result<(), Failure> {
     let registered = registered(&repos);
     let worktrees = git::parallel(&trees, |(r, t)| {
         let mut f = facts::facts(r, t, &registered, programs.as_ref());
-        f.size = if args.size { facts::size(&t.path) } else { None };
+        f.size = if args.size { facts::size(&t.path, || true) } else { None };
         f
     });
     if args.json {

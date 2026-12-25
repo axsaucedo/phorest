@@ -300,17 +300,21 @@ fn progress(w: &Facts) -> [Vec<Span>; 3] {
         Some(0) => (DIM, format!("{sign}0")),
         n => (Ink::Text, n.map_or("?".to_string(), |n| format!("{sign}{n}"))),
     };
-    let state = serde_json::to_value(w.state).ok().and_then(|s| Some(s.as_str()?.to_string())).unwrap_or_default();
     let ink = match w.state {
         State::Merged | State::Squashed => look::GREEN,
         State::Open | State::Main => Ink::Text,
         _ => DIM,
     };
     [
-        span(ink, state),
+        span(ink, word(w.state)),
         span(DIM, age(w.committed)),
         vec![number('+', w.ahead), (Ink::Text, " ".into()), number('-', w.behind)],
     ]
+}
+
+/// A state or a result by its name in the JSON.
+fn word(v: impl Serialize) -> String {
+    json!(v).as_str().unwrap_or_default().to_string()
 }
 
 fn count(n: usize, what: &str) -> String {

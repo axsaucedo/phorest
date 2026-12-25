@@ -4,11 +4,12 @@
 use crate::effects::{self, Mode, No};
 use crate::facts::State;
 use crate::git::{self, Repo, Temp, Tree, git, line, read, text};
-use crate::look::{self, AMBER, DIM, Ink, Line, RED, To, plain, span};
+use crate::look::{self, AMBER, DIM, Ink, Line, RED, Span, To, plain, span};
 use crate::{
     Args, Failure, complain, count, facts, failed, purge_old, purged_lines, refused, remark, removed, repos, short,
+    word,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -25,7 +26,7 @@ const FETCH_LIMIT: Duration = Duration::from_secs(30);
 const FETCH: [&str; 5] = ["fetch", "--quiet", "--no-write-fetch-head", "--no-prune", "--no-prune-tags"];
 
 /// ADR-002 says what each one means.
-#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
     Updated,
@@ -47,7 +48,7 @@ impl Outcome {
 /// What happened, and more about it in words.
 pub type Answer = (Outcome, Option<String>);
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Update {
     pub repo: String,
     pub main: Option<String>,
@@ -270,22 +271,24 @@ fn fast_forward(tree: &Tree, commit: &str) -> Result<(), String> {
     run(&mut effect(&tree.path, &merge), None)
 }
 
+/// One repository: its path, its main, how that went, and more about it.
+pub fn row(u: &Update) -> Vec<Vec<Span>> {
+    let ink = match u.result {
+        Outcome::Updated => Ink::Text,
+        Outcome::Diverged | Outcome::Blocked => AMBER,
+        Outcome::Unreachable => RED,
+        _ => DIM,
+    };
+    let main = span(Ink::Text, plain(u.main.as_deref().unwrap_or("-")));
+    let detail = span(DIM, plain(u.detail.as_deref().unwrap_or_default()));
+    vec![span(Ink::Glow, short(&u.repo)), main, span(ink, word(u.result)), detail]
+}
+
 pub fn update(args: &Args) -> Result<(), Failure> {
     let all = git::parallel(&repos(args.repo.as_ref(), true)?, bring_up_to_date);
     let behind = all.iter().filter(|u| u.result.stops() || u.result == Outcome::Unreachable).count();
     let of = |n: usize| format!("{n} {}", if n == 1 { "repository" } else { "repositories" });
     if !args.json {
-        let row = |u: &Update| {
-            let ink = match u.result {
-                Outcome::Updated => Ink::Text,
-                Outcome::Diverged | Outcome::Blocked => AMBER,
-                Outcome::Unreachable => RED,
-                _ => DIM,
-            };
-            let main = span(Ink::Text, plain(u.main.as_deref().unwrap_or("-")));
-            let detail = span(DIM, plain(u.detail.as_deref().unwrap_or_default()));
-            vec![span(Ink::Glow, short(&u.repo)), main, span(ink, word(u.result)), detail]
-        };
         let mut lines = vec![Line::Title("update".into())];
         lines.extend(look::rows(all.iter().map(row).collect(), &[], &[0, 1, 3], To::Out));
         let moved = all.iter().filter(|u| u.result == Outcome::Updated).count();
@@ -307,10 +310,6 @@ struct Updates<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: &'a Option<String>,
     repos: &'a [Update],
-}
-
-fn word(result: Outcome) -> String {
-    json!(result).as_str().unwrap_or_default().to_string()
 }
 
 #[derive(Serialize)]
@@ -470,7 +469,7 @@ pub fn land(args: &Args) -> Result<(), Failure> {
             let update = advance(common, String::new(), fetched);
             if update.result.stops() {
                 let why = update.detail.unwrap_or_default();
-                return Err(no(format!("main is {}: {why}", self::word(update.result)).into()));
+                return Err(no(format!("main is {}: {why}", crate::word(update.result)).into()));
             }
             None
         }

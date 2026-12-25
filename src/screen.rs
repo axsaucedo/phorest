@@ -5,6 +5,7 @@ use crate::effects::Trashed;
 use crate::facts::{self, Changes, Facts, State};
 use crate::git;
 use crate::look::{self, AMBER, Canvas, DIM, GREEN, Ink, Line, RED, Span, flat, plain, span, width};
+use crate::mainline::{self, Outcome, Update};
 use crate::{Failure, commit_row, count, failed, file_row, human, notes, progress, short, trash_row};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -548,7 +549,7 @@ impl Screen {
     fn done(&mut self, what: What, name: &str, answer: &Value) {
         if what == What::Update && answer["repos"].is_array() {
             self.end = self.after.take();
-            self.panel = Some(updated(list(&answer["repos"])));
+            self.panel = Some(updated(read_as(&answer["repos"])));
             return;
         }
         if let Some(why) = answer["error"].as_str() {
@@ -1177,29 +1178,20 @@ fn new(name: String) -> Panel {
 }
 
 /// How main is in each repository. Those that did not move for a reason stand first.
-fn updated(repos: &[Value]) -> Panel {
-    let ink = |result: &str| match result {
-        "diverged" | "blocked" => AMBER,
-        "unreachable" => RED,
-        "updated" => Ink::Text,
-        _ => DIM,
-    };
-    let row = |r: &Value| {
-        let result = text(&r["result"]);
-        let repo = short(r["repo"].as_str().unwrap_or_default());
-        vec![span(Ink::Glow, repo), span(ink(&result), result), span(DIM, text(&r["detail"]))]
-    };
-    let mut sorted: Vec<&Value> = repos.iter().collect();
-    let place = |r: &&Value| match text(&r["result"]).as_str() {
-        "diverged" | "blocked" | "unreachable" => 0,
-        "updated" => 1,
+fn updated(mut repos: Vec<Update>) -> Panel {
+    repos.sort_by_key(|u| match u.result {
+        Outcome::Diverged | Outcome::Blocked | Outcome::Unreachable => 0,
+        Outcome::Updated => 1,
         _ => 2,
-    };
-    sorted.sort_by_key(place);
-    let moved = repos.iter().filter(|r| r["result"] == "updated").count();
-    let table = Part::Table(sorted.into_iter().map(row).collect(), &[], &[0, 2]);
+    });
+    let moved = repos.iter().filter(|u| u.result == Outcome::Updated).count();
     let title = format!("main moved in {moved} of {}", repos.len());
-    Panel::text(title, vec![table])
+    let row = |u: &Update| {
+        let mut row = mainline::row(u);
+        row.remove(1); // the name of main, which there is no room for
+        row
+    };
+    Panel::text(title, vec![Part::Table(repos.iter().map(row).collect(), &[], &[0, 2])])
 }
 
 /// What a clean-up would take, and what it would leave although it is finished.

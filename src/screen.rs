@@ -4,7 +4,7 @@
 use crate::facts::{self, Facts};
 use crate::git;
 use crate::look::{self, AMBER, DIM, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
-use crate::{Failure, count, failed, human, notes, progress, short};
+use crate::{Failure, age, count, failed, human, notes, progress, short};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, panic, process, thread};
 
 /// Where the screen is drawn. Not stdout, which gets only the chosen path.
@@ -59,7 +59,9 @@ enum News {
 #[derive(Clone, Copy, PartialEq)]
 enum What {
     Diff,
+    Trash,
     Remove,
+    Restore,
 }
 
 impl What {
@@ -67,8 +69,13 @@ impl What {
     fn doing(self) -> &'static str {
         match self {
             What::Remove => "removing",
-            What::Diff => "",
+            What::Restore => "restoring",
+            What::Diff | What::Trash => "",
         }
+    }
+
+    fn only_reads(self) -> bool {
+        self.doing().is_empty()
     }
 }
 
@@ -80,6 +87,7 @@ struct Panel {
     foot: Vec<Span>,
     /// The first line that is drawn.
     top: usize,
+    bar: Moving<1>,
     /// The room that the lines were made for, and the lines.
     laid: (usize, Vec<Line>),
 }
@@ -88,6 +96,8 @@ enum Kind {
     Text,
     /// The answer with this number comes here.
     Wait(usize),
+    /// The trash, a line for each: the ID, the name and the path. One of them is selected.
+    Trash(Vec<[String; 3]>, usize),
     /// Runs the command on the thing with this name if the answer is `y`.
     Ask(What, String, Vec<OsString>),
 }
@@ -104,7 +114,7 @@ enum Part {
 
 impl Panel {
     fn new(kind: Kind, title: String, parts: Vec<Part>, foot: Vec<Span>) -> Panel {
-        Panel { kind, title, parts, foot, top: 0, laid: (0, Vec::new()) }
+        Panel { kind, title, parts, foot, top: 0, bar: Moving::at([0.0]), laid: (0, Vec::new()) }
     }
 
     /// Makes the lines for this room, and gives the width that they take.
@@ -375,7 +385,11 @@ impl Screen {
             // Asked each time: a terminal that is gone has no size, and whoever changes the size may tell nobody.
             let Some((w, h)) = look::size(terminal.as_raw_fd()) else { return (129, None) };
             let (w, h) = if w == 0 || h == 0 { (80, 24) } else { (w, h) };
-            let moves = !self.plain && (self.bar.moves() || self.counts.moves() || self.frame.moves());
+            let moves = !self.plain
+                && (self.bar.moves()
+                    || self.counts.moves()
+                    || self.frame.moves()
+                    || self.panel.as_ref().is_some_and(|p| p.bar.moves()));
             let turns = !self.plain && self.turns();
             // Once more after the last step, which draws the end of the way.
             if stale || moves || moved || turns || (w, h) != (shown.w, shown.h) {
@@ -434,7 +448,7 @@ impl Screen {
                 // Nothing here is known to panic, and the check of what the terminal is like after one needs one.
                 assert!(env::var_os("WTT_PANIC").is_none(), "WTT_PANIC is set");
             }
-            News::Answer(_, what, name, answer) if self.doing.is_some() && what != What::Diff => {
+            News::Answer(_, what, name, answer) if !what.only_reads() => {
                 self.doing = None;
                 self.done(what, &name, &answer);
                 self.read();
@@ -457,7 +471,7 @@ impl Screen {
         let (number, tell, name) = (self.asked, self.tell.clone(), name.to_string());
         let args: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
         thread::spawn(move || {
-            let answer = if what == What::Diff {
+            let answer = if what.only_reads() {
                 let _gate = GATE.read();
                 command(&args)
             } else {
@@ -489,7 +503,13 @@ impl Screen {
         self.end = self.after.take();
         self.message = match what {
             What::Remove => said(name, " is in the trash, t brings it back"),
-            What::Diff => Vec::new(),
+            What::Restore => {
+                // It is selected as soon as the list is read again, so nothing may hide it.
+                self.chosen = answer["path"].as_str().map(PathBuf::from);
+                self.filter.clear();
+                said(name, " is back in its place")
+            }
+            What::Diff | What::Trash => Vec::new(),
         };
     }
 
@@ -518,6 +538,15 @@ impl Screen {
             parts,
             "removes it",
         );
+    }
+
+    fn ask_restore(&mut self, [id, name, path]: [String; 3]) {
+        let parts = vec![
+            Part::Row(span(DIM, short(&path))),
+            Part::Text(Ink::Text, "It goes back there as it was, with its branch and its changes.".into()),
+        ];
+        let title = format!("restore {name}");
+        self.ask(What::Restore, &name, &["restore".as_ref(), "--".as_ref(), id.as_ref()], title, parts, "restores it");
     }
 
     /// Opens a panel that waits for the answer of a command.
@@ -587,6 +616,7 @@ impl Screen {
             }
             KeyCode::Char('/') => self.typing = true,
             KeyCode::Char('x') if self.idle() => self.ask_remove(),
+            KeyCode::Char('t') => self.wait(What::Trash, "the trash", &["trash".as_ref()]),
             KeyCode::Char('?') => self.panel = Some(help()),
             KeyCode::Char('d') => {
                 let Some((name, path)) = self.row().map(|r| (plain(&r.name), r.path.clone())) else { return };
@@ -618,6 +648,19 @@ impl Screen {
                 }
                 return;
             }
+        }
+        if let Kind::Trash(all, at) = &mut panel.kind {
+            match key.code {
+                KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(all.len() - 1),
+                KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
+                KeyCode::Enter => {
+                    let one = all[*at].clone();
+                    return self.ask_restore(one);
+                }
+                KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
+                _ => {}
+            }
+            return;
         }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => panel.top += 1,
@@ -717,7 +760,7 @@ impl Screen {
             } else {
                 self.bar.go(to)
             }
-            self.light(&mut c, w, body);
+            c.light(if self.plain { self.bar.to } else { self.bar.now() }[0], (0, w), 1, body);
         }
         let right = if let Some((what, name)) = &self.doing {
             let mut right = self.turned(look::mark("working").into_iter().collect());
@@ -756,6 +799,10 @@ impl Screen {
         c.fade();
         let body = h - 2;
         self.page = body.max(1);
+        let selected = if let Kind::Trash(_, at) = panel.kind { Some(at) } else { None };
+        if let Some(at) = selected {
+            panel.top = panel.top.min(at).max((at + 1).saturating_sub(body));
+        }
         panel.top = panel.top.min(panel.laid.1.len().saturating_sub(body));
         c.across((x, w), y, '╭', &span(Ink::Title, format!(" {} ", panel.title)), &[], '╮');
         for n in 0..body {
@@ -769,24 +816,13 @@ impl Screen {
             }
             c.end = c.w;
         }
+        if let Some(at) = selected {
+            panel.bar.go([(at - panel.top) as f64]);
+            c.light(if self.plain { panel.bar.to } else { panel.bar.now() }[0], (x, w), y + 1, body);
+        }
         let blank = || span(Ink::Text, " ");
         c.across((x, w), y + h - 1, '╰', &[blank(), panel.foot.clone(), blank()].concat(), &[], '╯');
         self.panel = Some(panel);
-    }
-
-    /// The ground of the selected row. On its way it leaves one row from the right while it comes into the next.
-    fn light(&self, c: &mut Canvas, w: usize, body: usize) {
-        let [at] = if self.plain { self.bar.to } else { self.bar.now() };
-        for y in 0..body {
-            let part = 1.0 - (y as f64 - at).abs();
-            if part > 0.0 {
-                c.light(1, 1 + ((w - 2) as f64 * part).round() as usize, y + 1);
-            }
-            if part >= 0.5 {
-                c.put(1, y + 1, Ink::Title, "▌");
-                c.bold(2, w - 1, y + 1);
-            }
-        }
     }
 
     /// The shown rows in columns that fit into the room. When it gets narrow, whole columns give way, the least telling
@@ -838,12 +874,13 @@ impl Screen {
     }
 }
 
-const KEYS: [(&str, &str); 8] = [
+const KEYS: [(&str, &str); 9] = [
     ("j k", "or the arrows, move"),
     ("enter", "leaves and goes to the worktree"),
     ("/", "filters by a part of REPO/NAME or branch"),
     ("d", "shows what it changed since it left main"),
     ("x", "moves it to the trash"),
+    ("t", "shows the trash, and enter restores there"),
     ("?", "shows the keys"),
     ("esc", "closes a panel, clears the filter, or leaves"),
     ("q", "leaves"),
@@ -894,8 +931,37 @@ fn no(name: &str, why: &str) -> Panel {
 /// The panel with the answer of a command that only reads.
 fn shown(what: What, name: &str, answer: &Value) -> Panel {
     match what {
+        What::Trash => in_trash(list(&answer["trash"])),
         _ => diff(name, answer),
     }
+}
+
+fn in_trash(all: &[Value]) -> Panel {
+    let close = ("esc", "closes");
+    if all.is_empty() {
+        let empty = Part::Row(span(Ink::Text, "the trash is empty"));
+        return Panel::new(Kind::Text, "trash".into(), vec![empty], keys(&[close]));
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let name = |t: &Value| {
+        let path = t["path"].as_str().unwrap_or_default();
+        let inside = path.strip_prefix(&format!("{}/.github/worktrees/", t["repo"].as_str().unwrap_or_default()));
+        inside.or(path.rsplit('/').next()).unwrap_or_default().to_string()
+    };
+    let row = |t: &Value| {
+        vec![
+            span(Ink::Glow, plain(&name(t))),
+            span(Ink::Text, t["branch"].as_str().map_or("-".into(), plain)),
+            span(DIM, t["time"].as_i64().map_or("?".into(), |then| age(now - then))),
+            span(Ink::Text, t["size"].as_u64().map_or("?".into(), human)),
+            span(DIM, short(t["path"].as_str().unwrap_or_default())),
+        ]
+    };
+    let one = |t: &Value| [t["id"].as_str().unwrap_or_default().into(), name(t), text(&t["path"])];
+    let bytes = all.iter().filter_map(|t| t["size"].as_u64()).sum();
+    let title = format!("trash: {}, {}", count(all.len(), "worktree"), human(bytes));
+    let table = Part::Table(all.iter().map(row).collect(), &[2, 3], &[0, 1, 4]);
+    Panel::new(Kind::Trash(all.iter().map(one).collect(), 0), title, vec![table], keys(&[("enter", "restores"), close]))
 }
 
 /// What a worktree has changed: its commits, its files and the text. Added is plain and deleted is dim, since green and red
@@ -1050,8 +1116,22 @@ impl Canvas {
         self.put(to + 1, y, rule, &"─".repeat((self.w - 2).saturating_sub(to + 1)));
     }
 
-    /// Puts the ground of the selected row under what stands there.
-    fn light(&mut self, from: usize, to: usize, y: usize) {
+    /// The ground of the selected row, in a frame from `x` on that is `w` wide. On its way it leaves one row from the right
+    /// while it comes into the next.
+    fn light(&mut self, at: f64, (x, w): (usize, usize), top: usize, body: usize) {
+        for y in 0..body {
+            let part = 1.0 - (y as f64 - at).abs();
+            if part > 0.0 {
+                self.ground(x + 1, x + 1 + ((w - 2) as f64 * part).round() as usize, top + y);
+            }
+            if part >= 0.5 {
+                self.put(x + 1, top + y, Ink::Title, "▌");
+                self.bold(x + 2, x + w - 1, top + y);
+            }
+        }
+    }
+
+    fn ground(&mut self, from: usize, to: usize, y: usize) {
         for x in from..to.min(self.w) {
             self.cells[y * self.w + x].ground = Some(look::ground(self.ph));
         }

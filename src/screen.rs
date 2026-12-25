@@ -900,12 +900,10 @@ impl Screen {
 
         let rows = self.table(&shown, w - 4);
         for y in 0..body {
-            c.put(0, y + 1, Ink::Glow, "│");
-            c.put(w - 1, y + 1, Ink::Glow, "│");
-            match lines.get(self.top + y) {
-                Some(Err(repo)) => c.heading(y + 1, &short(repo)),
-                Some(Ok(n)) => _ = c.spans(2, y + 1, &rows[*n]),
-                None => {}
+            let line = lines.get(self.top + y);
+            c.row((0, w), y + 1, if let Some(Ok(n)) = line { &rows[*n] } else { &[] });
+            if let Some(Err(repo)) = line {
+                c.heading(y + 1, &short(repo));
             }
         }
         if shown.is_empty() {
@@ -932,8 +930,7 @@ impl Screen {
             c.across((0, w), h - 4, '├', &name, &[], '┤');
             let path = span(DIM, short(&row.path.to_string_lossy()));
             for (y, line) in [(h - 3, path), (h - 2, blockers)] {
-                c.put(0, y, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
-                c.spans(2, y, &look::fit(line, w - 4));
+                c.row((0, w), y, &look::fit(line, w - 4));
             }
         }
         let right = match &self.doing {
@@ -1012,17 +1009,14 @@ impl Screen {
         }
         panel.top = panel.top.min(lines.saturating_sub(body));
         c.across((x, w), y, '╭', &span(Ink::Title, format!(" {} ", panel.title)), &[], '╮');
-        for at in y + 1..y + h - 1 {
-            c.put(x, at, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
-        }
-        for (n, at) in (first..first + body).enumerate() {
-            c.end = x + w - 2;
-            match panel.laid.1.get(panel.top + n) {
-                Some(Line::Title(t)) => c.across((x, w), at, '├', &span(Ink::Title, format!(" {t} ")), &[], '┤'),
-                Some(Line::Row(r)) => _ = c.spans(x + 2, at, &self.turned(r.clone())),
-                None => {}
+        let shown = panel.laid.1.iter().skip(panel.top).take(body);
+        let blank = Line::Row(Vec::new());
+        let below = std::iter::repeat_n(&blank, air).chain(shown).chain(std::iter::repeat(&blank));
+        for (at, line) in (y + 1..y + h - 1).zip(below) {
+            match line {
+                Line::Title(t) => c.across((x, w), at, '├', &span(Ink::Title, format!(" {t} ")), &[], '┤'),
+                Line::Row(r) => c.row((x, w), at, &self.turned(r.clone())),
             }
-            c.end = c.w;
         }
         if let Kind::New(name) = &panel.kind {
             c.cursor = Some(((x + 4 + width(&plain(name))).min(x + w - 3), first.min(c.h - 1)));

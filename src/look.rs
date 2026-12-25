@@ -149,11 +149,7 @@ pub fn panel(to: To, lines: Vec<Line>, foot: Vec<Span>) {
                 let (start, end) = if y == 0 { ('╭', '╮') } else { ('├', '┤') };
                 c.across((0, w), y, start, &span(Ink::Title, format!(" {t} ")), &[], end);
             }
-            Line::Row(r) => {
-                c.put(0, y, Ink::Glow, "│");
-                c.spans(2, y, r);
-                c.put(w - 1, y, Ink::Glow, "│");
-            }
+            Line::Row(r) => c.row((0, w), y, r),
         }
     }
     let blank = || span(Ink::Text, " ");
@@ -187,7 +183,7 @@ pub struct Canvas {
     pub ph: bool,
     pub cells: Vec<Cell>,
     /// The column where text ends.
-    pub end: usize,
+    end: usize,
     /// Where one types.
     pub cursor: Option<(usize, usize)>,
 }
@@ -236,9 +232,16 @@ impl Canvas {
         spans.iter().fold(x, |x, (ink, text)| self.put(x, y, *ink, text))
     }
 
+    /// A line between the two sides of the frame.
+    pub fn row(&mut self, (x, w): (usize, usize), y: usize, spans: &[Span]) {
+        self.put(x, y, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
+        self.end = x + w - 2;
+        self.spans(x + 2, y, spans);
+        self.end = self.w;
+    }
+
     /// A line of the frame with text at its left and at its right. The right one goes first when both do not fit.
     pub fn across(&mut self, (x, w): (usize, usize), y: usize, start: char, left: &[Span], right: &[Span], end: char) {
-        self.end = self.w;
         let left = fit(left.to_vec(), w - 4);
         self.put(x, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(w - 2)));
         let after = self.spans(x + 2, y, &left);

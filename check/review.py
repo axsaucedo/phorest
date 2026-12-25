@@ -52,3 +52,18 @@ def merge_autostash():
     answer(p, "restore", t["id"])
     git(w, "merge", "--abort")
     same((w / "a.txt").read_text(), "not committed\n")
+
+
+@check("live", "commits of private refs survive in the trash when the settings let gc keep no reflog")
+def short_reflogs():
+    p = place("short_reflogs")
+    r = repo(p / "r")
+    git(r, "config", "gc.reflogExpire", "now"), git(r, "config", "gc.reflogExpireUnreachable", "now")
+    w = worktree(r, "w")
+    mine = [git(w, "commit-tree", "-m", str(i), "HEAD^{tree}") for i in range(2)]
+    for i, c in enumerate(mine):
+        git(w, "update-ref", f"refs/worktree/{i}", c)
+    t = answer(p, "remove", "w", "--force")["removed"]
+    git(r, "gc", "-q", "--prune=now")
+    answer(p, "restore", t["id"])
+    same([c for c in mine if run_git_fails(r, "cat-file", "-e", c)], [], "lost commits")

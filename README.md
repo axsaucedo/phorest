@@ -14,7 +14,9 @@ For `wtt go` and Enter on the screen to change the folder, put the program on yo
 eval "$(wtt shell)"
 ```
 
-It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` names. Every command but `shell` takes `--json`. It runs on a Mac with the git and lsof that are there; Linux is not tried.
+It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` names. Every command takes `--json`. It runs on a Mac with the git and lsof that are there; Linux is not tried.
+
+`WALKTHROUGH.md` is a tour of every feature on throwaway repositories, with pictures.
 
 ## What it does with your work
 

@@ -6,3 +6,5 @@
 - 2026-12-25. All checks and holdouts passed, and a fresh worker who was told to make the tool lose work still found twelve ways in half an hour. Checks written from a design share its blind spots. The attack belongs after each phase, not once at the end.
 - 2026-12-25. A full gate takes about 40 minutes, longer than some of the work it judges. Fixtures that are made once and copied would have paid for themselves by phase 2.
 - 2026-12-25. The limit on the size of a commit came late. Nine feature commits are over 150 lines of product code, the largest 758.
+- 2026-12-25. A worker who had not written the walkthrough followed it from a fresh clone. All 18 steps went as written, because the pictures and the commands come from one real shell session. What was wrong stood in the sentences around them: that `shell` takes no `--json`, that all pictures shorten the path, and how far the search for repositories reaches. A script can hold commands to the truth, claims need a reader.
+- 2026-12-25. `make test ONLY=review` finds nothing, since the word is compared with names and descriptions and not with files.

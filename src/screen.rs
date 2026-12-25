@@ -89,6 +89,9 @@ struct Screen {
     /// Which of the shown rows is selected, and its path, which stays the same when the list is read again.
     at: usize,
     chosen: Option<PathBuf>,
+    /// Only rows with this text are shown, and it is being typed.
+    filter: String,
+    typing: bool,
     message: Vec<Span>,
     /// How the program ends: its exit code, and the path to print.
     end: Option<(i32, Option<PathBuf>)>,
@@ -118,6 +121,8 @@ pub fn open() -> Result<(), Failure> {
         reading: false,
         at: 0,
         chosen: None,
+        filter: String::new(),
+        typing: false,
         message: Vec::new(),
         end: None,
         top: 0,
@@ -248,10 +253,14 @@ impl Screen {
             (stale, moved) = (false, moves);
             let mut wait = Duration::from_millis(if moves { 15 } else { 50 });
             while event::poll(wait).unwrap_or(false) {
-                if let Ok(Event::Key(key)) = event::read()
-                    && key.kind != KeyEventKind::Release
-                {
-                    self.key(key);
+                match event::read() {
+                    Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
+                    // What is pasted is text and never a command.
+                    Ok(Event::Paste(text)) if self.typing => {
+                        self.filter.extend(text.chars().filter(|c| !c.is_control()));
+                        self.settle();
+                    }
+                    _ => {}
                 }
                 stale = true;
                 // Keys that are here already count before the next drawing.
@@ -294,9 +303,15 @@ impl Screen {
         }
     }
 
-    /// The rows that are shown.
+    /// The rows that are shown, which are those that `wtt go` would find.
     fn shown(&self) -> Vec<usize> {
-        (0..self.rows.len()).collect()
+        let part = self.filter.to_lowercase();
+        let holds = |r: &Row| {
+            let repo = r.repo.rsplit('/').next().unwrap_or_default();
+            let named = format!("{repo}/{}", r.name).to_lowercase().contains(&part);
+            named || r.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
+        };
+        (0..self.rows.len()).filter(|&i| holds(&self.rows[i])).collect()
     }
 
     fn row(&self) -> Option<&Row> {
@@ -327,10 +342,20 @@ impl Screen {
             KeyCode::Char('c') if control => self.end = Some((130, None)),
             KeyCode::Down => self.select(self.at as isize + 1),
             KeyCode::Up => self.select(self.at as isize - 1),
-            KeyCode::Char('j') => self.select(self.at as isize + 1),
-            KeyCode::Char('k') => self.select(self.at as isize - 1),
+            KeyCode::Char('j') if control || !self.typing => self.select(self.at as isize + 1),
+            KeyCode::Char('k') if control || !self.typing => self.select(self.at as isize - 1),
             KeyCode::Enter => self.enter(),
+            KeyCode::Esc if self.typing => self.typing = false,
+            KeyCode::Esc if !self.filter.is_empty() => {
+                self.filter.clear();
+                self.settle();
+            }
             KeyCode::Esc => self.end = Some((0, None)),
+            _ if self.typing => {
+                typed(&mut self.filter, key);
+                self.settle();
+            }
+            KeyCode::Char('/') => self.typing = true,
             KeyCode::Char('q') if !control => self.end = Some((0, None)),
             _ => {}
         }
@@ -391,7 +416,14 @@ impl Screen {
         if bytes > 0.0 {
             right.extend([(Ink::Glow, format!("  {}", human(bytes as u64))), (DIM, " on disk".into())]);
         }
-        c.across(0, '╭', &span(Ink::Title, " wtt "), &right, '╮');
+        let mut left = span(Ink::Title, " wtt ");
+        if self.typing || !self.filter.is_empty() {
+            left.extend([(Ink::Glow, " / ".into()), (Ink::Text, plain(&self.filter)), (Ink::Text, " ".into())]);
+        }
+        c.across(0, '╭', &left, &right, '╮');
+        if self.typing {
+            c.cursor = Some(((10 + width(&plain(&self.filter))).min(w - 2), 0));
+        }
 
         let rows = self.table(&shown, w - 4);
         for y in 0..body {
@@ -404,6 +436,10 @@ impl Screen {
             }
         }
         if shown.is_empty() {
+            let text = if self.filter.is_empty() { "no worktrees" } else { "nothing matches" };
+            if !self.reading || !self.rows.is_empty() {
+                c.put(w.saturating_sub(text.len()) / 2, 1 + (body - 1) / 2, DIM, text);
+            }
             self.bar = Moving::at([0.0]);
         } else {
             let to = [(selected - self.top) as f64];
@@ -490,6 +526,20 @@ impl Screen {
     }
 }
 
+/// Changes a line of text as this key says.
+fn typed(text: &mut String, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            text.truncate(text.trim_end().rfind(' ').map_or(0, |i| i + 1));
+        }
+        KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => _ = text.pop(),
+        KeyCode::Backspace => _ = text.pop(),
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+        _ => {}
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Cell {
     /// Empty for the right half of a wide letter.
@@ -505,12 +555,14 @@ struct Canvas {
     h: usize,
     ph: bool,
     cells: Vec<Cell>,
+    /// Where one types.
+    cursor: Option<(usize, usize)>,
 }
 
 impl Canvas {
     fn new(w: usize, h: usize, ph: bool) -> Canvas {
         let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
-        Canvas { w, h, ph, cells: vec![blank; w * h] }
+        Canvas { w, h, ph, cells: vec![blank; w * h], cursor: None }
     }
 
     /// Writes text from this place on, as far as the line goes, and gives the place after it.
@@ -614,11 +666,13 @@ impl Canvas {
             // A terminal may have its own mind about how wide an unusual letter is, so the next one gets its place.
             next = Some(i + 1).filter(|_| cell.text.is_ascii() || "─│".contains(&cell.text));
         }
-        if out.is_empty() {
+        if out.is_empty() && self.cursor == old.cursor {
             return out;
         }
+        let cursor = self.cursor.map(|(x, y)| format!("\x1b[{};{}H\x1b[?25h", y + 1, x + 1));
+        let cursor = cursor.unwrap_or("\x1b[?25l".into());
         let clear = if new { "\x1b[2J" } else { "" };
         let reset = if plain { "" } else { "\x1b[0m" };
-        format!("\x1b[?2026h{clear}{out}{reset}\x1b[?2026l")
+        format!("\x1b[?2026h{clear}{out}{reset}{cursor}\x1b[?2026l")
     }
 }

@@ -377,14 +377,14 @@ fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
         return Err(format!("it is in use by {}, the number is the pid", facts::busy(&inside).names.join(", ")));
     }
     if is_folder(&tree.path) {
+        let disk = |p: &Path| p.symlink_metadata().map(|m| m.dev()).map_err(|e| e.to_string());
+        open_up(&tree.path, disk(&repo.bin())?).map_err(|e| e.to_string())?;
         if let Some(admin) = &tree.admin {
+            point(admin, &tree.path, &note)?;
             // From here on it is not whole any more, and a restore must know.
             note.purge = true;
             put(admin, &admin.join("locked"), note.reason(repo).as_bytes())?;
-            point(admin, &tree.path, &note)?;
         }
-        let disk = |p: &Path| p.symlink_metadata().map(|m| m.dev()).map_err(|e| e.to_string());
-        open_up(&tree.path, disk(&repo.bin())?).map_err(|e| e.to_string())?;
         // This does not follow links.
         fs::remove_dir_all(&tree.path).map_err(|e| e.to_string())?;
     }

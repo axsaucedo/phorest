@@ -16,6 +16,8 @@ eval "$(wtt shell)"
 
 It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` names. Every command takes `--json`. It runs on a Mac with the git and lsof that are there; Linux is not tried.
 
+`WALKTHROUGH.md` is a tour of every feature on throwaway repositories, with pictures.
+
 ## What it does with your work
 
 - `remove`, `clean` and `land` stop when something would be lost or a program or an agent is in the worktree, and say what it is. `remove --force` goes on past what the trash can keep, never past a program that runs.

@@ -477,6 +477,17 @@ fn shell(args: &Args) -> Result<(), Failure> {
     Ok(())
 }
 
+fn commit_row(c: &facts::Commit) -> Vec<Vec<Span>> {
+    vec![span(DIM, &c.commit[..10]), span(Ink::Text, plain(&c.subject))]
+}
+
+/// Added is plain and deleted is dim: green and red mean finished and error, and nothing else.
+fn file_row(f: &facts::File) -> Vec<Vec<Span>> {
+    let number = |sign, n: Option<u64>| n.map_or(String::new(), |n| format!("{sign}{n}"));
+    let (added, deleted) = (span(Ink::Text, number('+', f.added)), span(DIM, number('-', f.deleted)));
+    vec![span(DIM, f.status.to_string()), added, deleted, span(Ink::Glow, plain(&f.path))]
+}
+
 fn diff(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
     let (repo, tree) = only(&exact(&repos, word), word)?;
@@ -488,20 +499,12 @@ fn diff(args: &Args) -> Result<(), Failure> {
     }
     let since = format!("{} since {}", count(changes.commits.len(), "commit"), &changes.base[..10]);
     let mut lines = vec![Line::Title(plain(&format!("{}/{}: {since}", repo.name(), tree.name)))];
-    let commits = changes.commits.iter().map(|c| vec![span(DIM, &c.commit[..10]), span(Ink::Text, plain(&c.subject))]);
-    lines.extend(look::rows(commits.collect(), &[], &[1], To::Out));
+    lines.extend(look::rows(changes.commits.iter().map(commit_row).collect(), &[], &[1], To::Out));
     lines.push(Line::Title(format!("{} changed", count(changes.files.len(), "file"))));
-    let number = |sign, n: Option<u64>| n.map_or(String::new(), |n| format!("{sign}{n}"));
-    // Added is plain and deleted is dim: green and red mean finished and error, and nothing else.
-    let file = |f: &facts::File| {
-        let status = span(DIM, f.status.to_string());
-        let (added, deleted) = (span(Ink::Text, number('+', f.added)), span(DIM, number('-', f.deleted)));
-        vec![status, added, deleted, span(Ink::Glow, plain(&f.path))]
-    };
-    lines.extend(look::rows(changes.files.iter().map(file).collect(), &[1, 2], &[3], To::Out));
-    let sum = |n: fn(&facts::File) -> Option<u64>| changes.files.iter().filter_map(n).sum::<u64>();
-    let foot = [(Ink::Glow, format!("+{}", sum(|f| f.added))), (DIM, format!(" -{} lines", sum(|f| f.deleted)))];
-    look::panel(To::Out, lines, foot.to_vec());
+    lines.extend(look::rows(changes.files.iter().map(file_row).collect(), &[1, 2], &[3], To::Out));
+    let (added, deleted) = changes.lines();
+    let foot = vec![(Ink::Glow, format!("+{added}")), (DIM, format!(" -{deleted} lines"))];
+    look::panel(To::Out, lines, foot);
     let Some(patch) = &changes.patch else { return Ok(()) };
     if !To::Out.styled() {
         print!("\n{patch}");

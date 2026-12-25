@@ -2,10 +2,10 @@
 //! tell it.
 
 use crate::effects::Trashed;
-use crate::facts::{self, Facts, State};
+use crate::facts::{self, Changes, Facts, State};
 use crate::git;
 use crate::look::{self, AMBER, DIM, GREEN, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
-use crate::{Failure, count, failed, human, notes, progress, short, trash_row};
+use crate::{Failure, commit_row, count, failed, file_row, human, notes, progress, short, trash_row};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use serde::de::DeserializeOwned;
@@ -1171,7 +1171,7 @@ fn shown(what: What, name: &str, answer: &Value) -> Panel {
     match what {
         What::Finished => finished(answer),
         What::Trash => in_trash(read_as(&answer["trash"])),
-        _ => diff(name, answer),
+        _ => diff(name, &read_as(answer)),
     }
 }
 
@@ -1245,23 +1245,16 @@ fn in_trash(all: Vec<Trashed>) -> Panel {
     Panel::new(Kind::Trash(all, 0), title, vec![Part::Table(rows, &[2, 3], &[0, 1, 4])], foot)
 }
 
-/// What a worktree has changed: its commits, its files and the text. Added is plain and deleted is dim, since green and red
-/// mean finished and error.
-fn diff(name: &str, answer: &Value) -> Panel {
-    let (commits, files) = (list(&answer["commits"]), list(&answer["files"]));
-    let commit = |c: &Value| vec![span(DIM, &text(&c["commit"])[..10]), span(Ink::Text, text(&c["subject"]))];
-    let mut parts = vec![Part::Table(commits.iter().map(commit).collect(), &[], &[1])];
-    let number = |sign, n: &Value| n.as_u64().map_or(String::new(), |n| format!("{sign}{n}"));
-    let file = |f: &Value| {
-        let numbers = [span(Ink::Text, number('+', &f["added"])), span(DIM, number('-', &f["deleted"]))];
-        let [added, deleted] = numbers;
-        vec![span(DIM, text(&f["status"])), added, deleted, span(Ink::Glow, text(&f["path"]))]
-    };
-    let sum = |key: &str| files.iter().filter_map(|f| f[key].as_u64()).sum::<u64>();
-    parts.push(Part::Title(format!("{} +{} -{}", count(files.len(), "file"), sum("added"), sum("deleted"))));
-    parts.push(Part::Table(files.iter().map(file).collect(), &[1, 2], &[3]));
+/// What a worktree has changed: its commits, its files and the text.
+fn diff(name: &str, all: &Changes) -> Panel {
+    let (added, deleted) = all.lines();
+    let mut parts = vec![
+        Part::Table(all.commits.iter().map(commit_row).collect(), &[], &[1]),
+        Part::Title(format!("{} +{added} -{deleted}", count(all.files.len(), "file"))),
+        Part::Table(all.files.iter().map(file_row).collect(), &[1, 2], &[3]),
+    ];
     let mut head = false;
-    for line in answer["patch"].as_str().unwrap_or_default().lines() {
+    for line in all.patch.iter().flat_map(|p| p.lines()) {
         if let Some(names) = line.strip_prefix("diff --git ") {
             head = true;
             parts.push(Part::Title(plain(names.rsplit_once(" b/").map_or(names, |n| n.1))));
@@ -1279,8 +1272,7 @@ fn diff(name: &str, answer: &Value) -> Panel {
         // Of two pieces, so that it loses its end and not its middle where it is cut.
         parts.push(Part::Row(vec![(ink, plain(&line.replace('\t', "    "))), (ink, String::new())]));
     }
-    let base = text(&answer["base"]);
-    let title = format!("{name}: {} since {}", count(commits.len(), "commit"), &base[..base.len().min(10)]);
+    let title = format!("{name}: {} since {:.10}", count(all.commits.len(), "commit"), all.base);
     Panel::text(title, parts)
 }
 

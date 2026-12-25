@@ -1,7 +1,7 @@
 //! What wtt knows about a worktree.
 
 use crate::git::{self, CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -540,7 +540,7 @@ fn lsof_name(path: &Path) -> String {
 }
 
 /// What a worktree has changed since its branch left main.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Default)]
 pub struct Changes {
     pub base: String,
     pub commits: Vec<Commit>,
@@ -549,13 +549,21 @@ pub struct Changes {
     pub patch: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Commit {
     pub commit: String,
     pub subject: String,
 }
 
-#[derive(Serialize)]
+impl Changes {
+    /// The lines of all files, added and deleted.
+    pub fn lines(&self) -> (u64, u64) {
+        let sum = |n: fn(&File) -> Option<u64>| self.files.iter().filter_map(n).sum();
+        (sum(|f| f.added), sum(|f| f.deleted))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct File {
     pub path: String,
     pub status: char,

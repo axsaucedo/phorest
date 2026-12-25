@@ -141,3 +141,14 @@ exit $code
     answer(p, "remove", "w", "--force", env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
     same(git(p / "agent", "symbolic-ref", "HEAD"), "refs/heads/w", "the fixture")
     same(git(p / "agent", "rev-parse", "--verify", "-q", "HEAD", ok=False), c)
+
+
+@check("live", "a restore does not put a second worktree on a branch that is checked out by now")
+def branch_held():
+    p = place("branch_held")
+    r = repo(p / "r")
+    c = commit(worktree(r, "w"), "mine")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    git(r, "worktree", "add", "-q", "-b", "w", p / "agent", c)
+    wtt(p, "restore", t["id"])
+    same(git(r, "worktree", "list", "--porcelain").count("branch refs/heads/w"), 1, "worktrees on the branch")

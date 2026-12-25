@@ -13,6 +13,7 @@ import struct
 import subprocess
 import termios
 import time
+from pathlib import Path
 
 import pyte
 
@@ -538,3 +539,33 @@ def screen_empty():
         t.press("n"), t.until("new worktree"), t.press(*"first", ENTER), t.until(lambda: t.line("y", "makes it")), t.press("y")
         t.until(lambda: "first" in t.selected())
         assert (r / ".github/worktrees/first/.git").is_file()
+
+
+@check("live", "c lists what is finished and what of it stays, and y removes just those, in every repository")
+def screen_clean():
+    p = place("screen_clean")
+    a, b = repo(p / "a"), repo(p / "b")
+    done, dirty, unfinished = squashed(a, "done", "done"), squashed(a, "dirty", "dirty-branch"), worktree(a, "unfinished")
+    commit(unfinished, "x"), write(dirty / "loose")
+    merged = worktree(b, "merged")
+    commit(merged, "m"), git(b, "merge", "-q", "--no-ff", "--no-edit", "merged")
+    with Terminal(p) as t:
+        t.until(lambda: t.line("done", "squashed") and t.line("merged", "merged"))
+        t.press("c"), t.until("nothing can go")
+        # A commit of the last day may be that of an agent between two steps.
+        t.until(lambda: t.line("done", "recent") and t.line("merged", "recent") and t.line("dirty", "recent"))
+        t.press("y"), t.gone("nothing can go")
+        same(trash(p), [])
+        for w in (done, dirty, merged):
+            log = Path(git(w, "rev-parse", "--absolute-git-dir")) / "logs/HEAD"
+            log.write_text(re.sub(r"> \d+ ", f"> {int(time.time()) - 200_000} ", log.read_text()))
+        t.press("c"), t.until("clean up 2 worktrees")
+        t.until(lambda: t.line("done", "goes") and t.line("merged", "goes") and t.line("dirty", "1 untracked"))
+        assert not t.line("unfinished", "goes")
+        t.press(ESCAPE), t.gone("clean up")
+        same(trash(p), [])
+        t.press("c"), t.until("clean up 2 worktrees"), t.press("y")
+        t.until(lambda: not done.exists() and not merged.exists() and t.line("2 worktrees", "in the trash"))
+        assert dirty.exists() and unfinished.exists()
+        same({x["path"] for x in trash(p)}, {str(done), str(merged)})
+        t.until(lambda: "2 worktrees  1 finished" in t.text())

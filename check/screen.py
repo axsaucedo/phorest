@@ -19,6 +19,7 @@ import pyte
 import lib
 from effects import back, has_branch, trash, whole
 from lib import check, commit, git, place, repo, same, worktree, write
+from mainline import cloned, push
 
 DOWN, ENTER, ESCAPE = "\x1b[B", "\r", "\x1b"
 BAR = "▌"
@@ -488,3 +489,52 @@ def screen_trash():
         t.until(lambda: "feat/two" in t.selected() and "new" in t.selected())
         same(git(ws["two"], "status", "--porcelain", "--branch"), "## feat/two")
         same([x["path"] for x in trash(p)], [str(ws["one"])])
+
+
+@check("live", "n types a name, says what it will do, and makes the worktree from what somebody else has just pushed")
+def screen_new():
+    p = cloned("screen_new")
+    r = p / "r"
+    worktree(r, "old")
+    tip = push(p, {"theirs": "x\n"})
+    path = r / ".github/worktrees/feat/form"
+    with Terminal(p) as t:
+        t.until(lambda: t.line("old", "new"))
+        # q and y are letters here.
+        t.press("n"), t.until("new worktree")
+        t.press("q", "y", "\x7f", "\x7f", *"feat/form")
+        t.until(lambda: t.line("feat/form") and not t.screen.cursor.hidden)
+        t.press(ENTER), t.until(lambda: t.line("y", "makes it"))
+        assert not path.exists() and git(r, "rev-parse", "main") != tip
+        t.press("y"), t.until(lambda: "feat/form" in t.selected() and "new" in t.selected())
+        same((git(path, "rev-parse", "HEAD"), git(path, "branch", "--show-current")), (tip, "feat/form"))
+        same(git(r, "rev-parse", "main"), tip, "main is up to date")
+        same(git(r, "status", "--porcelain"), "")
+
+        before = git(r, "for-each-ref"), git(r, "worktree", "list")
+        for name, why in {"old": "old", "a..b": "cannot be a branch name", "--help": "cannot be a branch name"}.items():
+            t.press("n"), t.until("new worktree"), t.press(*name, ENTER), t.until(lambda: t.line("y", "makes it")), t.press("y")
+            t.until("not done"), t.until(why)
+            t.press(ESCAPE), t.gone("not done")
+        t.press("n"), t.until("new worktree"), t.press("x", ESCAPE), t.gone("new worktree")
+        same((git(r, "for-each-ref"), git(r, "worktree", "list")), before)
+
+        (p / "origin.git").rename(p / "away")
+        t.press("n"), t.until("new worktree"), t.press(*"far", ENTER), t.until(lambda: t.line("y", "makes it")), t.press("y")
+        t.until("last known main")
+        t.press(ESCAPE), t.until(lambda: "far" in t.selected())
+        t.press("q")
+        same(t.end(), 0)
+
+
+@check("live", "with no worktree at all the screen says so, and n makes the first one in the repository of the current folder")
+def screen_empty():
+    p = place("screen_empty")
+    r = repo(p / "r")
+    with Terminal(p, cwd=r) as t:
+        t.until("no worktrees")
+        t.press("j", "k", "x", "d", ENTER), t.read(0.2)
+        assert t.p.poll() is None and "no worktrees" in t.text()
+        t.press("n"), t.until("new worktree"), t.press(*"first", ENTER), t.until(lambda: t.line("y", "makes it")), t.press("y")
+        t.until(lambda: "first" in t.selected())
+        assert (r / ".github/worktrees/first/.git").is_file()

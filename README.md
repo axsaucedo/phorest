@@ -19,7 +19,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 ## What it does with your work
 
 - `remove`, `clean` and `land` stop when something would be lost or a program or an agent is in the worktree, and say what it is. `remove --force` goes on past what the trash can keep, never past a program that runs.
-- A removed worktree moves to the trash in its repository's git folder, with its edits, ignored files and branch. `wtt restore ID` puts it back as it was. After 14 days the next removal deletes it for good, or `wtt trash --purge` does. Until then it still takes its disk space.
+- A removed worktree moves to the trash in its repository's git folder, with its edits, ignored files and branch. `wtt restore ID` puts it back as it was. After 14 days the next removal in that repository deletes it for good, or `wtt trash --purge` does. Until then it still takes its disk space.
 - Finished means merged, or squashed into main. `clean` shows the list and removes nothing without `--yes`.
 - `land` makes the merge commit that git would make. Nothing is ever pushed.
 

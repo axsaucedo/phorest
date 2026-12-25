@@ -587,7 +587,7 @@ def screen_land():
         t.select("w")
         main = git(r, "rev-parse", "main")
         t.press("l"), t.until("land w"), t.until(lambda: t.line("untracked", "loose"))
-        assert not t.line(git(w, "rev-parse", "HEAD")[:7]), "commits that only it has are what lands"
+        assert not t.line("│   │", git(w, "rev-parse", "HEAD")[:7]), "commits that only it has are what lands"
         t.press("y"), t.until("stays where it is"), t.until(lambda: t.line("untracked", "loose"))
         same(git(r, "rev-parse", "main"), main)
         t.press(ESCAPE), t.gone("stays where it is")

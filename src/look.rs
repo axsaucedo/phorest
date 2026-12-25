@@ -281,6 +281,11 @@ pub fn table(rows: Vec<Vec<Vec<Span>>>, right: &[usize], give: &[usize], room: O
     rows.into_iter().map(line).collect()
 }
 
+/// The same as the lines of a frame that is printed.
+pub fn rows(rows: Vec<Vec<Vec<Span>>>, right: &[usize], give: &[usize], to: To) -> Vec<Line> {
+    table(rows, right, give, to.room()).into_iter().map(Line::Row).collect()
+}
+
 pub fn flat(spans: &[Span]) -> String {
     spans.iter().map(|s| s.1.as_str()).collect()
 }

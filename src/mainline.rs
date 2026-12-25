@@ -284,9 +284,8 @@ pub fn update(args: &Args) -> Result<(), Failure> {
             let detail = span(DIM, plain(u.detail.as_deref().unwrap_or_default()));
             vec![span(Ink::Glow, short(&u.repo)), main, span(ink, word(u.result)), detail]
         };
-        let rows = look::table(all.iter().map(row).collect(), &[], &[0, 1, 3], To::Out.room());
         let mut lines = vec![Line::Title("update".into())];
-        lines.extend(rows.into_iter().map(Line::Row));
+        lines.extend(look::rows(all.iter().map(row).collect(), &[], &[0, 1, 3], To::Out));
         let moved = all.iter().filter(|u| u.result == Outcome::Updated).count();
         let mut foot = vec![(Ink::Glow, moved.to_string())];
         foot.push((DIM, format!(" of {} moved forward", of(all.len()))));

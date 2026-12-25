@@ -40,7 +40,7 @@ const USAGE: [(&str, &str); 13] = [
 fn print_usage(to: To) {
     let rows = USAGE.iter().map(|(c, what)| vec![span(Ink::Glow, *c), span(Ink::Text, *what)]).collect();
     let mut lines = vec![Line::Title("usage: wtt COMMAND [--json]".into())];
-    lines.extend(look::table(rows, &[], &[1], to.room()).into_iter().map(Line::Row));
+    lines.extend(look::rows(rows, &[], &[1], to));
     look::panel(to, lines, span(DIM, "wtt alone opens the screen. It looks in WTT_ROOT, or in ~/Programming"));
 }
 
@@ -484,7 +484,7 @@ fn diff(args: &Args) -> Result<(), Failure> {
     let since = format!("{} since {}", count(changes.commits.len(), "commit"), &changes.base[..10]);
     let mut lines = vec![Line::Title(plain(&format!("{}/{}: {since}", repo.name(), tree.name)))];
     let commits = changes.commits.iter().map(|c| vec![span(DIM, &c.commit[..10]), span(Ink::Text, plain(&c.subject))]);
-    lines.extend(look::table(commits.collect(), &[], &[1], To::Out.room()).into_iter().map(Line::Row));
+    lines.extend(look::rows(commits.collect(), &[], &[1], To::Out));
     lines.push(Line::Title(format!("{} changed", count(changes.files.len(), "file"))));
     let number = |sign, n: Option<u64>| n.map_or(String::new(), |n| format!("{sign}{n}"));
     // Added is plain and deleted is dim: green and red mean finished and error, and nothing else.
@@ -493,8 +493,7 @@ fn diff(args: &Args) -> Result<(), Failure> {
         let (added, deleted) = (span(Ink::Text, number('+', f.added)), span(DIM, number('-', f.deleted)));
         vec![status, added, deleted, span(Ink::Glow, plain(&f.path))]
     };
-    let files = look::table(changes.files.iter().map(file).collect(), &[1, 2], &[3], To::Out.room());
-    lines.extend(files.into_iter().map(Line::Row));
+    lines.extend(look::rows(changes.files.iter().map(file).collect(), &[1, 2], &[3], To::Out));
     let sum = |n: fn(&facts::File) -> Option<u64>| changes.files.iter().filter_map(n).sum::<u64>();
     let foot = [(Ink::Glow, format!("+{}", sum(|f| f.added))), (DIM, format!(" -{} lines", sum(|f| f.deleted)))];
     look::panel(To::Out, lines, foot.to_vec());
@@ -646,8 +645,7 @@ fn trash(args: &Args) -> Result<(), Failure> {
     };
     let mut lines = purged_lines(&purged);
     lines.push(Line::Title("the trash".into()));
-    let rows = look::table(trash.iter().map(row).collect(), &[2, 3], &[1, 4], To::Out.room());
-    lines.extend(rows.into_iter().map(Line::Row));
+    lines.extend(look::rows(trash.iter().map(row).collect(), &[2, 3], &[1, 4], To::Out));
     let mut foot = number_of(trash.len(), "worktree");
     let total = trash.iter().filter_map(|t| t.size).sum();
     foot.extend([
@@ -750,7 +748,7 @@ fn removed(all: &[Trashed]) -> Vec<Line> {
         let branch = plain(t.branch.as_deref().unwrap_or("-"));
         vec![span(Ink::Glow, plain(&t.id)), span(Ink::Text, branch), span(DIM, short(&t.path))]
     };
-    look::table(all.iter().map(row).collect(), &[], &[1, 2], To::Out.room()).into_iter().map(Line::Row).collect()
+    look::rows(all.iter().map(row).collect(), &[], &[1, 2], To::Out)
 }
 
 /// Each blocker with its names and with what to do about it.
@@ -806,7 +804,7 @@ fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Lin
         row
     };
     let rows = reasons(blockers, force).into_iter().map(row).collect();
-    look::table(rows, &[], if next { &[2, 1] } else { &[1] }, to.room()).into_iter().map(Line::Row).collect()
+    look::rows(rows, &[], if next { &[2, 1] } else { &[1] }, to)
 }
 
 fn restore(args: &Args) -> Result<(), Failure> {
@@ -845,7 +843,8 @@ fn restore(args: &Args) -> Result<(), Failure> {
     }
     let name = span(Ink::Glow, plain(&repo.name_of(Path::new(&*path))));
     let row = vec![name, span(Ink::Text, plain(branch.as_deref().unwrap_or("-"))), span(DIM, short(&path))];
-    let row = look::table(vec![row], &[], &[1, 2], To::Out.room()).remove(0);
-    look::panel(To::Out, vec![Line::Title("back in its place".into()), Line::Row(row)], span(DIM, "as it was"));
+    let mut lines = vec![Line::Title("back in its place".into())];
+    lines.extend(look::rows(vec![row], &[], &[1, 2], To::Out));
+    look::panel(To::Out, lines, span(DIM, "as it was"));
     Ok(())
 }

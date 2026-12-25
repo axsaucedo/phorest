@@ -290,3 +290,14 @@ def purge_not_begun():
         subprocess.run(["/usr/bin/chflags", "nouchg", held / "shut"], check=True)
     answer(p, "restore", t["id"])
     same((w / "shut/x").read_text(), "x\n")
+
+
+@check("live", "when git status fails, the reason that git gave is in the answer")
+def status_fails():
+    p = place("status_fails")
+    r = repo(p / "r")
+    write(r / ".gitattributes", "*.bin filter=lock\n"), write(r / "c.bin"), git(r, "add", "."), git(r, "commit", "-qm", "c")
+    w = worktree(r, "w")
+    git(r, "config", "filter.lock.clean", "false"), git(r, "config", "filter.lock.required", "true")
+    write(w / "c.bin", "y\n")  # of the same size, or git does not ask the filter
+    assert "clean filter 'lock' failed" in answer(p, "remove", "w", code=1)["error"]

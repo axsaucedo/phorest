@@ -74,8 +74,9 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
     let head = tree.head.as_ref().and_then(|h| repo.commit(h));
     // With a diverged main the numbers are those against the local one.
     let (behind, ahead) = head.as_ref().and_then(|c| c.against.first().copied()).unzip();
-    let status = tree.admin.as_ref().and_then(|_| status(&tree.path));
-    let count = |f: fn(&Status) -> &Vec<String>| status.as_ref().filter(|s| s.whole).map(|s| f(s).len());
+    let status = tree.admin.as_ref().map_or(Err(String::new()), |_| status(&tree.path));
+    let count =
+        |f: fn(&Status) -> &Vec<String>| status.as_ref().ok().filter(|s| s.missed.is_none()).map(|s| f(s).len());
     let state = state(repo, tree);
     let busy = programs.map(|p| p.inside(&tree.path));
     let blockers = blockers(repo, tree, registered, state, status.as_ref(), busy.as_deref());
@@ -111,7 +112,7 @@ fn blockers(
     tree: &Tree,
     registered: &[&Path],
     state: State,
-    status: Option<&Status>,
+    status: Result<&Status, &String>,
     busy: Option<&[Busy]>,
 ) -> Vec<Blocker> {
     let mut found: Vec<Blocker> = Vec::new();
@@ -139,16 +140,16 @@ fn blockers(
         match disk(&tree.path).zip(disk(&repo.common)) {
             Some((a, b)) if a != b => add("other-disk", vec![here]),
             Some(_) => {}
-            None => unknown.push("which disk it is on"),
+            None => unknown.push("which disk it is on".into()),
         }
         add("operation", operations(admin));
-        if let Some(s) = status {
+        if let Ok(s) = status {
             add("changed", s.changed.clone());
             add("untracked", s.untracked.clone());
             add("ignored", s.ignored.clone());
         }
-        if !status.is_some_and(|s| s.whole) {
-            unknown.push("which files changed: git status failed or could not open a folder");
+        if let Err(why) | Ok(Status { missed: Some(why), .. }) = status {
+            unknown.push(format!("which files changed: git status says {why}"));
         }
         match index(&tree.path) {
             Some((hidden, mut submodules)) => {
@@ -171,7 +172,7 @@ fn blockers(
                 add("hidden", hidden);
                 add("submodule", submodules);
             }
-            None => unknown.push("which files are hidden: git ls-files failed"),
+            None => unknown.push("which files are hidden: git ls-files failed".into()),
         }
     } else {
         add("missing", vec![here]);
@@ -179,13 +180,13 @@ fn blockers(
     add("nested", nested.iter().map(|p| p.to_string_lossy().into_owned()).collect());
     match only_here(repo, tree, state) {
         Some(commits) => add("commits", commits),
-        None => unknown.push("which commits are only here: git rev-list failed"),
+        None => unknown.push("which commits are only here: git rev-list failed".into()),
     }
     match busy {
         Some(b) => add("busy", self::busy(b).names),
-        None => unknown.push("which programs are in it: lsof failed"),
+        None => unknown.push("which programs are in it: lsof failed".into()),
     }
-    add("unknown", unknown.into_iter().map(str::to_string).collect());
+    add("unknown", unknown);
     found
 }
 
@@ -365,16 +366,23 @@ pub struct Status {
     pub untracked: Vec<String>,
     /// Without the known caches.
     pub ignored: Vec<String>,
-    /// False when git could not look into a folder.
-    pub whole: bool,
+    /// What git said about a folder that it could not look into.
+    pub missed: Option<String>,
 }
 
 /// Spike 1 shows why each of these settings is overridden: every one of them can hide a file.
-fn status(path: &Path) -> Option<Status> {
+/// The error is the last line that git said.
+fn status(path: &Path) -> Result<Status, String> {
     let args = "-c core.fileMode=true -c core.trustctime=true -c core.checkStat=default \
                 status --porcelain=v2 -z --untracked-files=all --ignored=matching --ignore-submodules=none";
-    let o = git(path, &args.split_whitespace().collect::<Vec<_>>()).output().ok().filter(|o| o.status.success())?;
-    let mut s = Status { whole: !text(&o.stderr).contains("could not open directory"), ..Status::default() };
+    let o = git(path, &args.split_whitespace().collect::<Vec<_>>()).output();
+    let o = o.map_err(|e| e.to_string())?;
+    let said = text(&o.stderr);
+    if !o.status.success() {
+        return Err(said.lines().last().unwrap_or_default().to_string());
+    }
+    let missed = said.lines().rfind(|l| l.contains("could not open directory")).map(str::to_string);
+    let mut s = Status { missed, ..Status::default() };
     let mut entries = o.stdout.split(|b| *b == 0);
     while let Some(e) = entries.next().filter(|e| !e.is_empty()) {
         let name = |fields| e.splitn(fields, |b| *b == b' ').last().map(text).unwrap_or_default();
@@ -390,7 +398,7 @@ fn status(path: &Path) -> Option<Status> {
             _ => {}
         }
     }
-    Some(s)
+    Ok(s)
 }
 
 /// git ends the name of a folder in a slash, but not that of a link to one. A `.venv` with an ignore file of its own is
@@ -553,7 +561,7 @@ pub fn changes(repo: &Repo, tree: &Tree, patch: bool) -> Result<Changes, &'stati
     let split = |c: &[u8]| text(c).split_once(' ').map(|(c, s)| Commit { commit: c.into(), subject: s.into() });
     let commits = log.split(|b| *b == 0).filter_map(split).collect();
 
-    let status = status(&tree.path).ok_or("git status failed")?;
+    let status = status(&tree.path).map_err(|_| "git status failed")?;
     let failed = "git diff failed";
     // git diff writes to the index it reads, also with --no-optional-locks, so it gets a copy.
     let temp = Temp::new().ok_or("no temporary folder can be made")?;

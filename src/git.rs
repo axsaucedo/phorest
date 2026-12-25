@@ -59,12 +59,6 @@ impl Repo {
         self.common.join("worktree-trash")
     }
 
-    /// The name of the worktree at this path: what is below `.github/worktrees` if it lies there, else its folder.
-    pub fn name_of(&self, path: &Path) -> String {
-        let own = path.strip_prefix(self.path.join(".github/worktrees")).ok().map(Path::as_os_str);
-        text(own.or(path.file_name()).unwrap_or(path.as_os_str()).as_bytes())
-    }
-
     /// Read on the first call only, since finding a worktree by name does not need it.
     pub fn refs(&self) -> &Refs {
         self.refs.get_or_init(|| refs(&self.dir))
@@ -74,6 +68,12 @@ impl Repo {
     pub fn commit(&self, commit: &str) -> Option<Commit> {
         self.commits.get_or_init(|| commits(self)).get(commit).cloned().or_else(|| lone_commit(self, commit))
     }
+}
+
+/// The name of the worktree at this path: what is below `.github/worktrees` if it lies there, else its folder.
+pub fn name_of(repo: &Path, path: &Path) -> String {
+    let own = path.strip_prefix(repo.join(".github/worktrees")).ok().map(Path::as_os_str);
+    text(own.or(path.file_name()).unwrap_or(path.as_os_str()).as_bytes())
 }
 
 fn refs(dir: &Path) -> Refs {
@@ -457,7 +457,7 @@ fn tree(repo: &Repo, main_checkout: bool, entry: &[&[u8]]) -> Option<Tree> {
     let branch = get("branch").map(|b| text(b.strip_prefix(b"refs/heads/").unwrap_or(b)));
     let paused = if branch.is_none() { admin.as_ref().and_then(|a| operation_branch(a)) } else { None };
     Some(Tree {
-        name: if main_checkout { repo.name() } else { repo.name_of(&path) },
+        name: if main_checkout { repo.name() } else { name_of(&repo.path, &path) },
         branch_from_operation: paused.is_some(),
         branch: branch.or(paused),
         head: get("HEAD").map(text).filter(|h| h.bytes().any(|b| b != b'0')),

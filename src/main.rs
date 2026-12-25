@@ -526,7 +526,7 @@ fn held<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<Found<'a>> {
     let (path, name) = (std::path::absolute(word).ok(), word.to_string_lossy());
     let is = |r: &Repo, t: &Tree| {
         t.note.as_ref().filter(|n| !n.path.is_empty()).is_some_and(|n| {
-            let was = r.name_of(Path::new(&n.path));
+            let was = git::name_of(&r.path, Path::new(&n.path));
             was == name
                 || n.branch.as_deref() == Some(&name)
                 || format!("{}/{was}", r.name()) == name
@@ -636,18 +636,9 @@ fn trash(args: &Args) -> Result<(), Failure> {
     if args.json {
         return Err(failure);
     }
-    let row = |t: &Trashed| {
-        vec![
-            span(Ink::Glow, plain(&t.id)),
-            span(Ink::Text, plain(t.branch.as_deref().unwrap_or("-"))),
-            span(DIM, age(t.time)),
-            span(Ink::Text, t.size.map_or("?".into(), human)),
-            span(DIM, short(&t.path)),
-        ]
-    };
     let mut lines = purged_lines(&purged);
     lines.push(Line::Title("the trash".into()));
-    lines.extend(look::rows(trash.iter().map(row).collect(), &[2, 3], &[1, 4], To::Out));
+    lines.extend(look::rows(trash.iter().map(|t| trash_row(t, &t.id)).collect(), &[2, 3], &[1, 4], To::Out));
     let mut foot = number_of(trash.len(), "worktree");
     let total = trash.iter().filter_map(|t| t.size).sum();
     foot.extend([
@@ -657,6 +648,17 @@ fn trash(args: &Args) -> Result<(), Failure> {
     ]);
     look::panel(To::Out, lines, foot);
     if errors.is_empty() { Ok(()) } else { Err(failure) }
+}
+
+/// One in the trash behind its ID or its name.
+fn trash_row(t: &Trashed, first: &str) -> Vec<Vec<Span>> {
+    vec![
+        span(Ink::Glow, plain(first)),
+        span(Ink::Text, plain(t.branch.as_deref().unwrap_or("-"))),
+        span(DIM, age(t.time)),
+        span(Ink::Text, t.size.map_or("?".into(), human)),
+        span(DIM, short(&t.path)),
+    ]
 }
 
 /// How long the trash keeps a worktree.
@@ -846,7 +848,7 @@ fn restore(args: &Args) -> Result<(), Failure> {
         println!("{}", json!({ "path": path, "branch": branch }));
         return Ok(());
     }
-    let name = span(Ink::Glow, plain(&repo.name_of(Path::new(&*path))));
+    let name = span(Ink::Glow, plain(&git::name_of(&repo.path, Path::new(&*path))));
     let row = vec![name, span(Ink::Text, plain(branch.as_deref().unwrap_or("-"))), span(DIM, short(&path))];
     let mut lines = vec![Line::Title("back in its place".into())];
     lines.extend(look::rows(vec![row], &[], &[1, 2], To::Out));

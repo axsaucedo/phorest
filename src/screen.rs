@@ -1,12 +1,14 @@
 //! The screen: every worktree in one list. One thread reads the keys and draws, others find out what there is to know and
 //! tell it.
 
+use crate::effects::Trashed;
 use crate::facts::{self, Facts, State};
 use crate::git;
 use crate::look::{self, AMBER, DIM, GREEN, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
-use crate::{Failure, age, count, failed, human, notes, progress, short};
+use crate::{Failure, count, failed, human, notes, progress, short, trash_row};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::{CStr, OsStr, OsString};
@@ -107,8 +109,8 @@ enum Kind {
     Wait(usize),
     /// The name of a new worktree is typed.
     New(String),
-    /// The trash, a line for each: the ID, the name and the path. One of them is selected.
-    Trash(Vec<[String; 3]>, usize),
+    /// The trash, a line for each. One of them is selected.
+    Trash(Vec<Trashed>, usize),
     /// Runs the command on the thing with this name if the answer is `y`.
     Ask(What, String, Vec<OsString>),
 }
@@ -375,6 +377,11 @@ fn text(v: &Value) -> String {
     plain(v.as_str().unwrap_or_default())
 }
 
+/// A part of the answer as the command had it.
+fn read_as<T: DeserializeOwned + Default>(v: &Value) -> T {
+    T::deserialize(v).unwrap_or_default()
+}
+
 fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
@@ -627,13 +634,21 @@ impl Screen {
         self.ask(What::Land, &name, &["land".as_ref(), path.as_os_str()], format!("land {name}"), parts, "lands it");
     }
 
-    fn ask_restore(&mut self, [id, name, path]: [String; 3]) {
+    fn ask_restore(&mut self, t: &Trashed) {
+        let name = plain(&t.name());
         let parts = vec![
-            Part::Row(span(DIM, short(&path))),
+            Part::Row(span(DIM, short(&t.path))),
             Part::Text(Ink::Text, "It goes back there as it was, with its branch and its changes.".into()),
         ];
         let title = format!("restore {name}");
-        self.ask(What::Restore, &name, &["restore".as_ref(), "--".as_ref(), id.as_ref()], title, parts, "restores it");
+        self.ask(
+            What::Restore,
+            &name,
+            &["restore".as_ref(), "--".as_ref(), t.id.as_ref()],
+            title,
+            parts,
+            "restores it",
+        );
     }
 
     /// Opens a panel that waits for the answer of a command.
@@ -766,8 +781,8 @@ impl Screen {
                 KeyCode::Down | KeyCode::Char('j') => *at = (*at + 1).min(all.len() - 1),
                 KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
                 KeyCode::Enter => {
-                    let one = all[*at].clone();
-                    return self.ask_restore(one);
+                    let one = all.swap_remove(*at);
+                    return self.ask_restore(&one);
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
                 _ => {}
@@ -1155,7 +1170,7 @@ fn no(name: &str, why: &str) -> Panel {
 fn shown(what: What, name: &str, answer: &Value) -> Panel {
     match what {
         What::Finished => finished(answer),
-        What::Trash => in_trash(list(&answer["trash"])),
+        What::Trash => in_trash(read_as(&answer["trash"])),
         _ => diff(name, answer),
     }
 }
@@ -1219,35 +1234,15 @@ fn finished(answer: &Value) -> Panel {
     Panel::new(kind, title, vec![table], question("removes them"))
 }
 
-fn in_trash(all: &[Value]) -> Panel {
+fn in_trash(all: Vec<Trashed>) -> Panel {
     if all.is_empty() {
-        let empty = Part::Row(span(Ink::Text, "the trash is empty"));
-        return Panel::text("trash".into(), vec![empty]);
+        return Panel::text("trash".into(), vec![Part::Row(span(Ink::Text, "the trash is empty"))]);
     }
-    let name = |t: &Value| {
-        let path = t["path"].as_str().unwrap_or_default();
-        let inside = path.strip_prefix(&format!("{}/.github/worktrees/", t["repo"].as_str().unwrap_or_default()));
-        inside.or(path.rsplit('/').next()).unwrap_or_default().to_string()
-    };
-    let row = |t: &Value| {
-        vec![
-            span(Ink::Glow, plain(&name(t))),
-            span(Ink::Text, t["branch"].as_str().map_or("-".into(), plain)),
-            span(DIM, age(t["time"].as_i64())),
-            span(Ink::Text, t["size"].as_u64().map_or("?".into(), human)),
-            span(DIM, short(t["path"].as_str().unwrap_or_default())),
-        ]
-    };
-    let one = |t: &Value| [t["id"].as_str().unwrap_or_default().into(), name(t), text(&t["path"])];
-    let bytes = all.iter().filter_map(|t| t["size"].as_u64()).sum();
+    let bytes = all.iter().filter_map(|t| t.size).sum();
     let title = format!("trash: {}, {}", count(all.len(), "worktree"), human(bytes));
-    let table = Part::Table(all.iter().map(row).collect(), &[2, 3], &[0, 1, 4]);
-    Panel::new(
-        Kind::Trash(all.iter().map(one).collect(), 0),
-        title,
-        vec![table],
-        keys(&[("enter", "restores"), ("esc", "closes")]),
-    )
+    let rows = all.iter().map(|t| trash_row(t, &t.name())).collect();
+    let foot = keys(&[("enter", "restores"), ("esc", "closes")]);
+    Panel::new(Kind::Trash(all, 0), title, vec![Part::Table(rows, &[2, 3], &[0, 1, 4])], foot)
 }
 
 /// What a worktree has changed: its commits, its files and the text. Added is plain and deleted is dim, since green and red

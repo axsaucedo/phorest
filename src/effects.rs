@@ -6,7 +6,7 @@
 use crate::facts::{self, Blocker, Facts};
 use crate::git::{self, Note, Repo, Tree, git};
 use crate::mainline;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Permissions, TryLockError};
 use std::io::{Error, ErrorKind};
@@ -28,7 +28,7 @@ fn run(c: &mut std::process::Command) -> Result<(), String> {
 }
 
 /// One in the trash as the JSON shows it. ADR-002 calls it T.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Trashed {
     pub id: String,
     pub repo: String,
@@ -37,6 +37,13 @@ pub struct Trashed {
     pub head: Option<String>,
     pub time: Option<i64>,
     pub size: Option<u64>,
+}
+
+impl Trashed {
+    /// What its name was.
+    pub fn name(&self) -> String {
+        git::name_of(Path::new(&self.repo), Path::new(&self.path))
+    }
 }
 
 fn trashed(repo: &Repo, at: &Path, note: &Note) -> Trashed {

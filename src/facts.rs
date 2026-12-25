@@ -1,6 +1,6 @@
 //! What wtt knows about a worktree.
 
-use crate::git::{CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
+use crate::git::{self, CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -74,8 +74,9 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
     let head = tree.head.as_ref().and_then(|h| repo.commit(h));
     // With a diverged main the numbers are those against the local one.
     let (behind, ahead) = head.as_ref().and_then(|c| c.against.first().copied()).unzip();
-    let status = tree.admin.as_ref().and_then(|_| status(&tree.path));
-    let count = |f: fn(&Status) -> &Vec<String>| status.as_ref().filter(|s| s.whole).map(|s| f(s).len());
+    let status = tree.admin.as_ref().map_or(Err(String::new()), |_| status(&tree.path));
+    let count =
+        |f: fn(&Status) -> &Vec<String>| status.as_ref().ok().filter(|s| s.missed.is_none()).map(|s| f(s).len());
     let state = state(repo, tree);
     let busy = programs.map(|p| p.inside(&tree.path));
     let blockers = blockers(repo, tree, registered, state, status.as_ref(), busy.as_deref());
@@ -111,7 +112,7 @@ fn blockers(
     tree: &Tree,
     registered: &[&Path],
     state: State,
-    status: Option<&Status>,
+    status: Result<&Status, &String>,
     busy: Option<&[Busy]>,
 ) -> Vec<Blocker> {
     let mut found: Vec<Blocker> = Vec::new();
@@ -132,43 +133,60 @@ fn blockers(
     // Our own lock is that of a removal or restore that was cut off, and running it again is the way out.
     add("locked", tree.locked.iter().filter(|_| tree.note.is_none()).map(reason).collect());
     let inside = registered.iter().filter(|p| p.starts_with(&tree.path) && **p != tree.path);
-    add("nested", inside.map(|p| p.to_string_lossy().into_owned()).collect());
+    let mut nested: Vec<PathBuf> = inside.map(|p| p.to_path_buf()).collect();
 
     if let Some(admin) = &tree.admin {
         let disk = |p: &Path| fs::metadata(p).ok().map(|m| m.dev());
         match disk(&tree.path).zip(disk(&repo.common)) {
             Some((a, b)) if a != b => add("other-disk", vec![here]),
             Some(_) => {}
-            None => unknown.push("which disk it is on"),
+            None => unknown.push("which disk it is on".into()),
         }
         add("operation", operations(admin));
-        if let Some(s) = status {
+        if let Ok(s) = status {
             add("changed", s.changed.clone());
             add("untracked", s.untracked.clone());
             add("ignored", s.ignored.clone());
         }
-        if !status.is_some_and(|s| s.whole) {
-            unknown.push("which files changed: git status failed or could not open a folder");
+        if let Err(why) | Ok(Status { missed: Some(why), .. }) = status {
+            unknown.push(format!("which files changed: git status says {why}"));
         }
         match index(&tree.path) {
-            Some((hidden, submodules)) => {
+            Some((hidden, mut submodules)) => {
+                let set_up = |s: &String| git::pointer(&tree.path.join(s).join(".git"), "gitdir: ");
+                let set_up: Vec<_> = submodules.iter().filter_map(set_up).collect();
+                let all = admin.join("modules");
+                let modules = modules(&all);
+                // The main checkout never goes, and all worktrees may lie in it.
+                if !tree.main_checkout {
+                    let folders = status.iter().flat_map(|s| s.untracked.iter().chain(&s.ignored));
+                    let folders = folders.filter(|f| f.ends_with('/')).map(|f| tree.path.join(f));
+                    let own = submodules.iter().map(|s| tree.path.join(s)).filter(|s| s.join(".git").is_dir());
+                    let inside = git::walk(folders.chain(own)).into_iter().chain(modules.iter().cloned());
+                    let inside = inside.filter(|r| has_worktrees_outside(r, &tree.path));
+                    nested
+                        .extend(inside.map(|r| if r.ends_with(".git") { r.parent().unwrap_or(&r).into() } else { r }));
+                }
+                let down = modules.into_iter().filter(|m| !set_up.contains(m));
+                submodules.extend(down.filter_map(|m| Some(text(m.strip_prefix(&all).ok()?.as_os_str().as_bytes()))));
                 add("hidden", hidden);
                 add("submodule", submodules);
             }
-            None => unknown.push("which files are hidden: git ls-files failed"),
+            None => unknown.push("which files are hidden: git ls-files failed".into()),
         }
     } else {
         add("missing", vec![here]);
     }
+    add("nested", nested.iter().map(|p| p.to_string_lossy().into_owned()).collect());
     match only_here(repo, tree, state) {
         Some(commits) => add("commits", commits),
-        None => unknown.push("which commits are only here: git rev-list failed"),
+        None => unknown.push("which commits are only here: git rev-list failed".into()),
     }
     match busy {
         Some(b) => add("busy", self::busy(b).names),
-        None => unknown.push("which programs are in it: lsof failed"),
+        None => unknown.push("which programs are in it: lsof failed".into()),
     }
-    add("unknown", unknown.into_iter().map(str::to_string).collect());
+    add("unknown", unknown);
     found
 }
 
@@ -189,6 +207,8 @@ pub fn operations(admin: &Path) -> Vec<String> {
         ("rebase", has("rebase-merge") || (has("rebase-apply") && !has("rebase-apply/applying"))),
         ("am", has("rebase-apply/applying")),
         ("merge", has("MERGE_HEAD")),
+        // Edits that were not committed before the merge. Only this file names them.
+        ("merge autostash", has("MERGE_AUTOSTASH")),
         // Between two of several commits there is only the list of what is left to do.
         ("cherry-pick", has("CHERRY_PICK_HEAD") || todo.starts_with("pick")),
         ("revert", has("REVERT_HEAD") || todo.starts_with("revert")),
@@ -215,6 +235,42 @@ fn index(path: &Path) -> Option<(Vec<String>, Vec<String>)> {
     Some((hidden, submodules))
 }
 
+/// Does this repository, which lies in `tree`, have a worktree that does not? That one breaks when the repository moves.
+fn has_worktrees_outside(common: &Path, tree: &Path) -> bool {
+    let linked = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten();
+    linked.filter_map(|e| git::pointer(&e.path().join("gitdir"), "")).any(|w| !w.starts_with(tree))
+}
+
+/// The git folders of submodules, which stay when a submodule is taken down. One below another counts with that.
+fn modules(dir: &Path) -> Vec<PathBuf> {
+    let folders = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    folders.flat_map(|d| if d.join("HEAD").exists() { vec![d] } else { modules(&d) }).collect()
+}
+
+/// The commits that a checkout moved away from while HEAD was detached, as far as git still has them. The reflog knows
+/// more, but an amended or rebased commit has a successor.
+pub fn left_behind(path: &Path, admin: &Path) -> Option<Vec<String>> {
+    let log = text(&fs::read(admin.join("logs/HEAD")).unwrap_or_default());
+    let from = |l: &str| {
+        let (old, message) = (l.split(' ').next()?, l.split_once('\t')?.1);
+        // While HEAD is on a branch the name of that stands here.
+        let detached = message.strip_prefix("checkout: moving from ")?.split(' ').next()? == old;
+        detached.then(|| old.to_string())
+    };
+    still_there(path, log.lines().filter_map(from).collect())
+}
+
+/// Those of these commits that git has not deleted.
+pub fn still_there(path: &Path, mut commits: Vec<String>) -> Option<Vec<String>> {
+    commits.sort();
+    commits.dedup();
+    if commits.is_empty() {
+        return Some(commits);
+    }
+    let there = read(git(path, &["rev-list", "--no-walk", "--ignore-missing"]).args(commits))?;
+    Some(text(&there).lines().map(str::to_string).collect())
+}
+
 /// The commits that go when this worktree and its branch go: those of HEAD, of the branch, and of the refs that belong
 /// to the worktree alone, without those of another local branch, a tag or origin's main.
 fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
@@ -225,6 +281,7 @@ fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
     args.extend(branch.map(|b| format!("refs/heads/{b}")));
     let dir = if tree.admin.is_some() {
         args.extend(["worktree", "bisect", "rewritten"].map(|r| format!("--glob=refs/{r}")));
+        args.extend(tree.admin.as_ref().map_or(Some(Vec::new()), |a| left_behind(&tree.path, a))?);
         &tree.path
     } else if args.len() == 1 {
         return Some(Vec::new());
@@ -309,16 +366,23 @@ pub struct Status {
     pub untracked: Vec<String>,
     /// Without the known caches.
     pub ignored: Vec<String>,
-    /// False when git could not look into a folder.
-    pub whole: bool,
+    /// What git said about a folder that it could not look into.
+    pub missed: Option<String>,
 }
 
 /// Spike 1 shows why each of these settings is overridden: every one of them can hide a file.
-fn status(path: &Path) -> Option<Status> {
+/// The error is the last line that git said.
+fn status(path: &Path) -> Result<Status, String> {
     let args = "-c core.fileMode=true -c core.trustctime=true -c core.checkStat=default \
                 status --porcelain=v2 -z --untracked-files=all --ignored=matching --ignore-submodules=none";
-    let o = git(path, &args.split_whitespace().collect::<Vec<_>>()).output().ok().filter(|o| o.status.success())?;
-    let mut s = Status { whole: !text(&o.stderr).contains("could not open directory"), ..Status::default() };
+    let o = git(path, &args.split_whitespace().collect::<Vec<_>>()).output();
+    let o = o.map_err(|e| e.to_string())?;
+    let said = text(&o.stderr);
+    if !o.status.success() {
+        return Err(said.lines().last().unwrap_or_default().to_string());
+    }
+    let missed = said.lines().rfind(|l| l.contains("could not open directory")).map(str::to_string);
+    let mut s = Status { missed, ..Status::default() };
     let mut entries = o.stdout.split(|b| *b == 0);
     while let Some(e) = entries.next().filter(|e| !e.is_empty()) {
         let name = |fields| e.splitn(fields, |b| *b == b' ').last().map(text).unwrap_or_default();
@@ -334,7 +398,7 @@ fn status(path: &Path) -> Option<Status> {
             _ => {}
         }
     }
-    Some(s)
+    Ok(s)
 }
 
 /// git ends the name of a folder in a slash, but not that of a link to one. A `.venv` with an ignore file of its own is
@@ -367,6 +431,8 @@ struct Program {
     name: String,
     folder: Option<String>,
     paths: Vec<String>,
+    /// It is git's daemon that watches a worktree for changes.
+    monitor: bool,
 }
 
 /// Asks lsof once for everything, which is as fast as asking for one folder. None unless the answer is whole: lsof must
@@ -397,6 +463,8 @@ pub fn programs() -> Option<Programs> {
                 }
                 p.paths.push(value.to_string());
             }
+            // Its socket, by a name that may be relative. git starts this daemon by itself, and again when it needs it.
+            "n" if value.ends_with("fsmonitor--daemon.ipc") => p.monitor = true,
             _ => {}
         }
     }
@@ -405,7 +473,7 @@ pub fn programs() -> Option<Programs> {
     let me = std::process::id();
     parents.get(&me)?;
     let ours = |pid: u32| std::iter::successors(Some(pid), |p| parents.get(p).copied()).take(64).any(|p| p == me);
-    list.retain(|p| !ours(p.pid));
+    list.retain(|p| !ours(p.pid) && !p.monitor);
     Some(Programs { list, panes: panes().unwrap_or_default() })
 }
 
@@ -497,7 +565,7 @@ pub fn changes(repo: &Repo, tree: &Tree, patch: bool) -> Result<Changes, &'stati
     let split = |c: &[u8]| text(c).split_once(' ').map(|(c, s)| Commit { commit: c.into(), subject: s.into() });
     let commits = log.split(|b| *b == 0).filter_map(split).collect();
 
-    let status = status(&tree.path).ok_or("git status failed")?;
+    let status = status(&tree.path).map_err(|_| "git status failed")?;
     let failed = "git diff failed";
     // git diff writes to the index it reads, also with --no-optional-locks, so it gets a copy.
     let temp = Temp::new().ok_or("no temporary folder can be made")?;

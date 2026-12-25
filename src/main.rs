@@ -12,6 +12,7 @@ use git::{Repo, Tree};
 use look::{AMBER, DIM, Ink, Line, Span, To, plain, span};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -183,7 +184,8 @@ fn repos(only: Option<&PathBuf>, all: bool) -> Result<Vec<Repo>, Failure> {
         Some(p) => vec![git::discover(p).ok_or_else(|| failed(format!("{}: no repository there", p.display())))?],
         None => {
             let home = || env::home_dir().map(|h| h.join("Programming").into_os_string());
-            let mut found = git::walk(&env::var_os("WTT_ROOT").or_else(home).unwrap_or_default());
+            let roots = env::var_os("WTT_ROOT").or_else(home).unwrap_or_default();
+            let mut found = git::walk(env::split_paths(&roots));
             found.extend(env::current_dir().ok().and_then(|d| git::discover(&d)));
             found
         }
@@ -359,7 +361,11 @@ fn short(path: &str) -> String {
 fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
     let (path, name) = (fs::canonicalize(word).ok(), word.to_string_lossy());
     let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    trees.filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect()
+    let found: Vec<_> =
+        trees.filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect();
+    // A copy of a repository still lists the worktrees of the original, and they are not its own.
+    let is_there = |path: &Path| found.iter().any(|(_, t)| t.path == path && t.admin.is_some());
+    found.iter().copied().filter(|(_, t)| t.admin.is_some() || !is_there(&t.path)).collect()
 }
 
 fn named(repo: &Repo, tree: &Tree, name: &str) -> bool {
@@ -498,6 +504,18 @@ fn held<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
         })
     };
     repos.iter().flat_map(|r| r.trash.iter().map(move |t| (r, t))).filter(|(r, t)| is(r, t)).collect()
+}
+
+/// What names one of ours for a restore: its ID, REPO/ID, and that with the whole path. A copy of a repository has the same
+/// IDs. One that was cut off outside of the trash still has its ID.
+fn ids(repo: &Repo, tree: &Tree) -> Vec<String> {
+    let Some(note) = &tree.note else { return Vec::new() };
+    let id = if tree.path.parent() == Some(&repo.bin()) { id_of(tree) } else { note.id.clone() };
+    if id.is_empty() {
+        return Vec::new();
+    }
+    let long = [repo.name(), repo.path.to_string_lossy().into_owned()].map(|r| format!("{r}/{id}"));
+    [id].into_iter().chain(long).collect()
 }
 
 fn id_of(tree: &Tree) -> String {
@@ -728,7 +746,7 @@ fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'st
         let next = match b.kind {
             "busy" => "; stop it or leave the folder, then run this again",
             "locked" => "; git worktree unlock takes the lock away",
-            "nested" => "; remove that one first",
+            "nested" => "; remove that one or its worktrees elsewhere first",
             "main" => "; the main checkout and the main branch always stay",
             "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
             "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
@@ -756,12 +774,7 @@ fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Lin
 fn restore(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
     let all = repos.iter().flat_map(|r| r.trash.iter().chain(&r.trees).map(move |t| (r, t)));
-    let mut found: Vec<_> = all
-        .filter(|(r, t)| {
-            let live = t.note.as_ref().is_some_and(|n| *word == *n.id && !n.id.is_empty());
-            live || (*word == *id_of(t) && t.path.parent() == Some(&r.bin()) && t.note.is_some())
-        })
-        .collect();
+    let mut found: Vec<_> = all.filter(|(r, t)| ids(r, t).iter().any(|id| *word == **id)).collect();
     if found.is_empty() {
         found = exact(&repos, word).into_iter().filter(|(_, t)| t.note.is_some()).chain(held(&repos, word)).collect();
     }
@@ -770,10 +783,14 @@ fn restore(args: &Args) -> Result<(), Failure> {
         [one] => one,
         [] => return Err(failed(format!("{name} is not in the trash. wtt trash lists what is"))),
         _ => {
-            let ids: Vec<String> = found.iter().map(|(_, t)| id_of(t)).collect();
+            // The shortest form that tells them apart.
+            let form =
+                |i: usize| -> Vec<String> { found.iter().filter_map(|(r, t)| ids(r, t).get(i).cloned()).collect() };
+            let differ = |f: &Vec<String>| f.iter().collect::<HashSet<_>>().len() == found.len();
+            let ids = [form(0), form(1), form(2)].into_iter().find(differ).unwrap_or_default();
             return Err(Failure(
                 1,
-                format!("{name} is in the trash more than once, give its ID"),
+                format!("{name} is in the trash more than once, give one of these: {}", plain(&ids.join(", "))),
                 json!({ "matches": ids }),
             ));
         }

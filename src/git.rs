@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -167,6 +167,9 @@ pub struct Note {
     pub time: Option<i64>,
     /// The removal came to its end.
     pub done: bool,
+    /// Another worktree had the branch too, by the owner's own --force.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     /// A purge has begun, so the folder is not whole any more.
     pub purge: bool,
     /// The files `.git` and `gitdir`, if they are not as wtt writes them, for example with relative paths.
@@ -181,8 +184,27 @@ impl Note {
         serde_json::from_str(reason.strip_prefix(Note::PREFIX)?).ok()
     }
 
-    pub fn reason(&self) -> String {
-        format!("{}{}", Note::PREFIX, serde_json::to_string(self).unwrap_or_default())
+    /// The path is relative to the repository here and absolute everywhere else, so that a repository that was moved or
+    /// copied restores into itself.
+    pub fn reason(&self, repo: &Repo) -> String {
+        let (path, base) = (Path::new(&self.path), &repo.path);
+        let same = path.components().zip(base.components()).take_while(|(a, b)| a == b).count();
+        let up = base.components().skip(same).map(|_| Component::ParentDir);
+        let path: PathBuf = up.chain(path.components().skip(same)).collect();
+        let note = Note { path: path.to_string_lossy().into_owned(), ..self.clone() };
+        format!("{}{}", Note::PREFIX, serde_json::to_string(&note).unwrap_or_default())
+    }
+
+    /// Notes from before had an absolute path, and that stays as it is.
+    fn found_in(mut self, repo: &Repo) -> Note {
+        if !self.path.is_empty() {
+            let mut path = PathBuf::new();
+            for c in repo.path.join(&self.path).components() {
+                if c == Component::ParentDir { _ = path.pop() } else { path.push(c) }
+            }
+            self.path = path.to_string_lossy().into_owned();
+        }
+        self
     }
 }
 
@@ -319,12 +341,10 @@ pub fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
 }
 
 /// The shared git folders of the repositories below the roots.
-pub fn walk(roots: &OsStr) -> Vec<PathBuf> {
+pub fn walk(roots: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let mut todo: Vec<PathBuf> = env::split_paths(roots)
-        .filter(|r| !r.as_os_str().is_empty())
-        .filter_map(|r| fs::canonicalize(r).ok())
-        .collect();
+    let mut todo: Vec<PathBuf> =
+        roots.filter(|r| !r.as_os_str().is_empty()).filter_map(|r| fs::canonicalize(r).ok()).collect();
     while let Some(dir) = todo.pop() {
         if dir.join(".git").is_dir() {
             found.extend(fs::canonicalize(dir.join(".git")));
@@ -354,7 +374,7 @@ pub fn discover(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The path a git folder's one-line file points to, which may be relative to that file.
-fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
+pub fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
     let b = fs::read(file).ok()?;
     let p = path(b.strip_prefix(prefix.as_bytes())?);
     fs::canonicalize(file.parent()?.join(p)).ok()
@@ -421,7 +441,7 @@ fn tree(repo: &Repo, main_checkout: bool, entry: &[&[u8]]) -> Option<Tree> {
     }
     let mut listed = PathBuf::from(OsStr::from_bytes(get("worktree")?));
     let locked = get("locked").map(text);
-    let note = locked.as_ref().and_then(|l| Note::parse(l));
+    let note = locked.as_ref().and_then(|l| Note::parse(l)).map(|n| n.found_in(repo));
     let admin = if main_checkout {
         repo.path.join(".git").exists().then(|| repo.common.clone())
     } else if let Some((path, admin)) = note.as_ref().and_then(|n| moved(repo, n)) {

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY: i64 = 86400;
-/// Holds commits for `git gc`, by its reflog: git does not count the private refs of a linked worktree.
+/// Held commits by its reflog in trash from before.
 const KEPT: &str = "refs/worktree/wtt";
 const REFLOG: &str = "wtt-reflog";
 const TEMP: &str = "wtt-temp";
@@ -73,6 +73,9 @@ impl<T: Into<String>> From<T> for No {
 
 /// What is in the way of a removal.
 pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No> {
+    if tree.admin.as_ref().is_some_and(|a| has_reftable(a)) {
+        return Err(format!("{REFTABLE}. git worktree remove deletes it, without a trash").into());
+    }
     let mut found = facts.blockers;
     if mode == Mode::Clean {
         found.extend(recent(tree));
@@ -84,11 +87,18 @@ pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No
     if found.iter().any(stops) { Err(No::Blocked(found)) } else { Ok(found) }
 }
 
+const REFTABLE: &str = "its repository keeps refs in the reftable format, and from there a restore would not be exact";
+
+fn has_reftable(admin: &Path) -> bool {
+    admin.join("reftable").exists()
+}
+
 /// Did its HEAD move in the last day?
 pub fn recent(tree: &Tree) -> Option<Blocker> {
     let name = match last_move(&tree.admin.as_ref()?.join("logs/HEAD")).map(|then| now() - then) {
         Some(ago) if ago >= DAY => return None,
         Some(ago) => format!("its HEAD moved {} hours ago", ago.max(0) / 3600),
+        None if has_reftable(tree.admin.as_ref()?) => REFTABLE.to_string(),
         None => "it is not known when its HEAD moved".to_string(),
     };
     Some(Blocker { kind: "recent", names: vec![name] })
@@ -133,6 +143,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         head: tree.head.clone(),
         tip: tree.branch.as_ref().and_then(|b| refs.branches.get(b)).cloned(),
         time: Some(now()),
+        shared: tree.branch.is_some() && repo.trees.iter().any(|t| t.path != path && t.branch == tree.branch),
         ..Note::default()
     };
     if note.attached && note.head != note.tip {
@@ -142,8 +153,11 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     let found = (found.0.map_err(|e| e.to_string())?, found.1.map_err(|e| e.to_string())?);
     note.pointers = Some(found).filter(|p| *p != pointers(admin, &path));
 
-    run(git(&repo.dir, &["worktree", "lock", "--reason", &note.reason()]).arg(&path))?;
+    run(git(&repo.dir, &["worktree", "lock", "--reason", &note.reason(&repo)]).arg(&path))?;
     let unlock = || run(git(&repo.dir, &["worktree", "unlock"]).arg(&path));
+    if admin.join("fsmonitor--daemon.ipc").exists() {
+        let _ = run(&mut git(&path, &["fsmonitor--daemon", "stop"]));
+    }
     let programs = facts::programs();
     let forced = match against(facts::facts(&repo, tree, registered, programs.as_ref()), tree, mode) {
         Ok(forced) => forced,
@@ -159,7 +173,11 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     }
     let undo = |no: No| {
         let done = rename(&at, &path).map_err(|e| e.to_string());
-        match done.and_then(|()| point(admin, &path, &note)).and_then(|()| tidy(&path, admin)).and_then(|()| unlock()) {
+        match done
+            .and_then(|()| point(admin, &path, &note))
+            .and_then(|()| tidy(&repo, &path, admin, &note))
+            .and_then(|()| unlock())
+        {
             Ok(()) => no,
             Err(e) => format!("it could not be put back: {e}. Run wtt restore {}", note.id).into(),
         }
@@ -173,7 +191,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     }
     let changed = || -> Result<(), String> {
         point(admin, &at, &note)?;
-        keep(&at, &note)?;
+        keep(&repo, &at, admin, &note)?;
         if let Some(head) = note.head.as_ref().filter(|_| note.attached) {
             run(&mut git(&at, &["update-ref", "--no-deref", "HEAD", head, head]))?;
         }
@@ -190,7 +208,9 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         if let Ok(log) = fs::read(common.join("logs").join(&full)) {
             put(admin, &admin.join(REFLOG), &log).map_err(half)?;
         }
-        let other = repo.trees.iter().find(|t| t.path != path && t.branch.as_ref() == Some(branch));
+        // Read again: since HEAD let go of the branch, git lets anybody check it out.
+        let now = git::open(common).map_err(half)?;
+        let other = now.trees.iter().find(|t| t.path != path && t.branch.as_ref() == Some(branch));
         branch_stays = match other {
             Some(t) => Some(format!("the branch {branch} stays, {} has it too", t.path.display())),
             None => run(&mut git(&repo.dir, &["update-ref", "-d", &full, tip]))
@@ -199,7 +219,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         };
     }
     note.done = true;
-    put(admin, &admin.join("locked"), note.reason().as_bytes()).map_err(half)?;
+    put(admin, &admin.join("locked"), note.reason(&repo).as_bytes()).map_err(half)?;
     Ok(Removal { trashed: trashed(&repo, &at, &note), forced, branch_stays })
 }
 
@@ -233,6 +253,20 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
     if in_bin && to.symlink_metadata().is_ok() {
         return Err(format!("something is at {} now. Move that away, then run this again", to.display()));
     }
+    // The folder that is there of those above it. Asked before a branch or a file changes.
+    let above = to.ancestors().skip(1).find(|p| p.symlink_metadata().is_ok()).filter(|_| in_bin);
+    if let Some(above) = above {
+        let open = CString::new(above.as_os_str().as_bytes())
+            .is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK | libc::X_OK) == 0 });
+        let disk = |p: &Path| fs::metadata(p).ok().map(|m| m.dev());
+        if !above.is_dir() || !open || disk(above) != disk(&repo.bin()) {
+            let at = above.display();
+            return Err(format!(
+                "{at} has to be a folder that can be written to, on the disk of the trash. Set that right, then run \
+                 this again"
+            ));
+        }
+    }
     let refs = &repo.refs().branches;
     let on = on_branch(admin);
     let on_it = on.is_some() && on == note.branch;
@@ -248,16 +282,31 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
                  git -C '{repo}' branch -m '{branch}' NEW-NAME, then run this again"
             ));
         }
-        let clash = |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/"));
+        let holds = |t: &&Tree| t.path != tree.path && t.admin.is_some() && t.branch.as_ref() == Some(branch);
+        if let Some(other) = repo.trees.iter().find(holds).filter(|_| !note.shared && (in_bin || attach)) {
+            let at = other.path.display();
+            return Err(format!(
+                "the branch {branch} is checked out in {at} now. Let go of it with git -C '{at}' switch --detach, \
+                 then run this again"
+            ));
+        }
+        // Two names that differ only in case share one file on this disk, and git does not always notice.
+        let one_file = |o: &str| now.is_none() && o.to_lowercase() == branch.to_lowercase();
+        let clash =
+            |o: &&String| o.starts_with(&format!("{branch}/")) || branch.starts_with(&format!("{o}/")) || one_file(o);
         if let Some(other) = refs.keys().find(clash) {
             return Err(format!(
-                "git cannot have the branch {branch} beside the branch {other}. Rename that one, then run this again"
+                "git cannot have the branch {branch} beside the branch {other}. Rename that one with \
+                 git -C '{}' branch -m '{other}' NEW-NAME, then run this again",
+                repo.path.display()
             ));
         }
     }
 
     note.done = false;
-    put(admin, &admin.join("locked"), note.reason().as_bytes())?;
+    put(admin, &admin.join("locked"), note.reason(repo).as_bytes())?;
+    // First of all: after a move of the repository git finds nothing from here, and after a copy it finds the original.
+    point(admin, &tree.path, &note)?;
     if let (Some(branch), Some(tip)) = (&note.branch, &note.tip) {
         let full = format!("refs/heads/{branch}");
         let file = repo.common.join("logs").join(&full);
@@ -286,7 +335,7 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
             .map_err(|e| format!("its folder cannot be moved to {}: {e}", to.display()))?;
     }
     point(admin, &to, &note)?;
-    tidy(&to, admin)?;
+    tidy(repo, &to, admin, &note)?;
     run(git(&repo.dir, &["worktree", "unlock"]).arg(&to))?;
     Ok(to)
 }
@@ -345,17 +394,18 @@ fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
         return Err(format!("it is in use by {}, the number is the pid", facts::busy(&inside).names.join(", ")));
     }
     if is_folder(&tree.path) {
-        if let Some(admin) = &tree.admin {
-            // From here on it is not whole any more, and a restore must know.
-            note.purge = true;
-            put(admin, &admin.join("locked"), note.reason().as_bytes())?;
-            point(admin, &tree.path, &note)?;
-        }
         let disk = |p: &Path| p.symlink_metadata().map(|m| m.dev()).map_err(|e| e.to_string());
         open_up(&tree.path, disk(&repo.bin())?).map_err(|e| e.to_string())?;
+        if let Some(admin) = &tree.admin {
+            point(admin, &tree.path, &note)?;
+            // From here on it is not whole any more, and a restore must know.
+            note.purge = true;
+            put(admin, &admin.join("locked"), note.reason(repo).as_bytes())?;
+        }
         // This does not follow links.
         fs::remove_dir_all(&tree.path).map_err(|e| e.to_string())?;
     }
+    let_go(repo, &note)?;
     run(git(&repo.dir, &["worktree", "remove", "-f", "-f"]).arg(&tree.path))
 }
 
@@ -398,8 +448,14 @@ fn pointers(admin: &Path, path: &Path) -> (String, String) {
 /// Tells git where the folder is now. `git worktree repair` does this too, but it also writes into every other folder
 /// that it takes for a worktree of this repository, and one of those may belong to another repository by now.
 fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
+    // The old ones only if they still lead here: they do not all survive a move of the repository.
+    let one = |a: PathBuf, b: &Path| fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b));
+    let lead = |(dot, gitdir): &(String, String)| {
+        let to = dot.trim_start_matches("gitdir: ").trim_end_matches('\n');
+        one(at.join(to), admin) && one(admin.join(gitdir.trim_end_matches('\n')), &at.join(".git"))
+    };
     let (dot, gitdir) = match &note.pointers {
-        Some(old) if at == Path::new(&note.path) => old.clone(),
+        Some(old) if at == Path::new(&note.path) && lead(old) => old.clone(),
         _ => pointers(admin, at),
     };
     let differs = |file: &Path, text: &str| fs::read(file).ok().as_deref() != Some(text.as_bytes());
@@ -419,24 +475,41 @@ fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
     Ok(())
 }
 
-/// Gives commits that only a private ref or the branch of a stopped rebase holds an entry in a reflog of the worktree.
-fn keep(at: &Path, note: &Note) -> Result<(), String> {
+/// Holds the commits that only a private ref, the branch of a stopped rebase, a stopped merge or the reflog of a detached
+/// HEAD has, each by an ordinary ref, because `git gc` does not count the private refs of a linked worktree.
+fn keep(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String> {
     let private = ["refs/worktree", "refs/bisect", "refs/rewritten"];
     let list = git::read(git(at, &["for-each-ref", "--format=%(objectname)"]).args(private));
     let mut commits: Vec<String> =
         git::text(&list.ok_or("git for-each-ref failed")?).lines().map(String::from).collect();
     commits.extend(note.tip.clone());
+    // git gc does not count what only these files name.
+    for file in ["MERGE_AUTOSTASH", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        let named = fs::read_to_string(admin.join(file)).unwrap_or_default().lines().map(String::from).collect();
+        commits.extend(facts::still_there(at, named).ok_or("git rev-list failed")?);
+    }
+    commits.extend(facts::left_behind(at, admin).ok_or("git rev-list failed")?);
     commits.sort();
     commits.dedup();
     commits.retain(|c| note.head.as_ref() != Some(c));
-    for c in &commits {
-        run(&mut git(at, &["update-ref", "--create-reflog", "-m", "wtt: in the trash", KEPT, c]))?;
-    }
-    Ok(())
+    let lines = commits.iter().enumerate().map(|(i, c)| format!("update refs/wtt/{}/{i} {c}\n", note.id));
+    update_refs(repo, &lines.collect::<String>())
 }
 
-/// Takes our own files out of the worktree's git folder.
-fn tidy(at: &Path, admin: &Path) -> Result<(), String> {
+/// Lets go of what `keep` holds.
+fn let_go(repo: &Repo, note: &Note) -> Result<(), String> {
+    let ours = ["for-each-ref", "--format=delete %(refname)", &format!("refs/wtt/{}/", note.id)];
+    update_refs(repo, &git::text(&git::read(&mut git(&repo.dir, &ours)).ok_or("git for-each-ref failed")?))
+}
+
+/// One git for all of them, since there can be many.
+fn update_refs(repo: &Repo, lines: &str) -> Result<(), String> {
+    if lines.is_empty() { Ok(()) } else { mainline::tell(&mut git(&repo.dir, &["update-ref", "--stdin"]), lines) }
+}
+
+/// Takes our own refs away, and our own files out of the worktree's git folder.
+fn tidy(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String> {
+    let_go(repo, note)?;
     if admin.join("logs").join(KEPT).exists() {
         run(&mut git(at, &["update-ref", "-d", KEPT]))?;
     }
@@ -477,6 +550,7 @@ fn new_id(bin: &Path, name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let safe = |c: char| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' };
     let name: String = last.chars().map(safe).skip_while(|c| "-.".contains(*c)).take(40).collect();
+    let name = name.replace("..", "-"); // git does not take two dots in the name of a ref
     let mut n = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     loop {
         let (mut rest, mut digits) = (n, Vec::new());

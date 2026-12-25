@@ -49,7 +49,7 @@ A WORKTREE is a folder name, a branch, `REPO/NAME` or a path, exact. In names an
 | `wtt update [--repo PATH]` | fetches and fast-forwards main in every repository | `{"repos": [{"repo", "main", "result", "detail"}]}`; `result` is `updated`, `current`, `ahead`, `no-remote`, `unreachable`, `diverged` or `blocked`; the last three give exit 1 |
 | `wtt land WORKTREE` | brings main up to date, merges the branch with a merge commit, removes the worktree | `{"commit", "removed": T, "purged": [T]}`; `commit` is also there when only the removal failed. A `merged` one is only removed and `commit` is null. A `squashed`, `new`, `detached` or `unknown` one is refused with the reason. A blocked one gives `{"error", "blockers"}` |
 | `wtt trash [--purge [--days N]]` | lists the trash; purges what is older than N days, 14 if not said. N is a whole number from 0; `--days` without `--purge` is wrong usage | `{"trash": [T], "purged": [T]}` |
-| `wtt restore ID` | puts it back where it was; for a cut-off removal the worktree's name will do | `{"path", "branch"}` |
+| `wtt restore ID` | puts it back where it was; for a cut-off removal the worktree's name will do. A copy of a repository has the same IDs, so `REPO/ID` works too, also with the whole path of the repository | `{"path", "branch"}` |
 | `wtt shell` | prints a zsh function, so that `wtt go` and the screen can change the folder | |
 | `wtt` | the screen | |
 

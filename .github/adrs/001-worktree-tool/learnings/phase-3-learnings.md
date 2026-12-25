@@ -15,3 +15,6 @@
 - 2026-12-24. Where main is checked out has to be read right before main moves. A `git switch` in between made the fast-forward land on the other branch. `wtt update` reads it right before too, but a gap of a few git calls stays in both.
 - 2026-12-24. `git hook list NAME` says which hooks git would run, those from the settings too, and leaves out a file that is not executable. It was run with git 2.54 only. If a git does not know it, no hook is named.
 - 2026-12-24. If git itself dies while it writes the files of main's checkout, `index.lock` and some new files stay. Spike 7 ran this. A second landing refuses until a person clears them. If only `wtt` dies, git ends its work and the second run goes on.
+- 2026-12-25. The .git file of a worktree in the trash names its git folder by an absolute path. After a move of the repository it leads nowhere, and after cp -R it leads into the original, so any git started there changes the wrong repository.
+- 2026-12-25. An entry in a reflog is a weak hold: `gc.reflogExpire=now` lets a plain `git gc` empty it. git gc also does not count what only MERGE_HEAD or MERGE_AUTOSTASH names. Ordinary refs hold.
+- 2026-12-25. lsof shows the socket of git's fsmonitor daemon by a relative name, `fsmonitor--daemon.ipc`, when the path is too long for a socket.

@@ -142,7 +142,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
     let found = (found.0.map_err(|e| e.to_string())?, found.1.map_err(|e| e.to_string())?);
     note.pointers = Some(found).filter(|p| *p != pointers(admin, &path));
 
-    run(git(&repo.dir, &["worktree", "lock", "--reason", &note.reason()]).arg(&path))?;
+    run(git(&repo.dir, &["worktree", "lock", "--reason", &note.reason(&repo)]).arg(&path))?;
     let unlock = || run(git(&repo.dir, &["worktree", "unlock"]).arg(&path));
     let programs = facts::programs();
     let forced = match against(facts::facts(&repo, tree, registered, programs.as_ref()), tree, mode) {
@@ -199,7 +199,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         };
     }
     note.done = true;
-    put(admin, &admin.join("locked"), note.reason().as_bytes()).map_err(half)?;
+    put(admin, &admin.join("locked"), note.reason(&repo).as_bytes()).map_err(half)?;
     Ok(Removal { trashed: trashed(&repo, &at, &note), forced, branch_stays })
 }
 
@@ -257,7 +257,9 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
     }
 
     note.done = false;
-    put(admin, &admin.join("locked"), note.reason().as_bytes())?;
+    put(admin, &admin.join("locked"), note.reason(repo).as_bytes())?;
+    // First of all: after a move of the repository git finds nothing from here, and after a copy it finds the original.
+    point(admin, &tree.path, &note)?;
     if let (Some(branch), Some(tip)) = (&note.branch, &note.tip) {
         let full = format!("refs/heads/{branch}");
         let file = repo.common.join("logs").join(&full);
@@ -348,7 +350,7 @@ fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
         if let Some(admin) = &tree.admin {
             // From here on it is not whole any more, and a restore must know.
             note.purge = true;
-            put(admin, &admin.join("locked"), note.reason().as_bytes())?;
+            put(admin, &admin.join("locked"), note.reason(repo).as_bytes())?;
             point(admin, &tree.path, &note)?;
         }
         let disk = |p: &Path| p.symlink_metadata().map(|m| m.dev()).map_err(|e| e.to_string());
@@ -398,8 +400,14 @@ fn pointers(admin: &Path, path: &Path) -> (String, String) {
 /// Tells git where the folder is now. `git worktree repair` does this too, but it also writes into every other folder
 /// that it takes for a worktree of this repository, and one of those may belong to another repository by now.
 fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
+    // The old ones only if they still lead here: they do not all survive a move of the repository.
+    let one = |a: PathBuf, b: &Path| fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b));
+    let lead = |(dot, gitdir): &(String, String)| {
+        let to = dot.trim_start_matches("gitdir: ").trim_end_matches('\n');
+        one(at.join(to), admin) && one(admin.join(gitdir.trim_end_matches('\n')), &at.join(".git"))
+    };
     let (dot, gitdir) = match &note.pointers {
-        Some(old) if at == Path::new(&note.path) => old.clone(),
+        Some(old) if at == Path::new(&note.path) && lead(old) => old.clone(),
         _ => pointers(admin, at),
     };
     let differs = |file: &Path, text: &str| fs::read(file).ok().as_deref() != Some(text.as_bytes());

@@ -4,7 +4,7 @@ import os
 import subprocess
 
 import lib
-from effects import attack, files, run_git_fails
+from effects import attack, files, in_trash, note, run_git_fails
 from lib import answer, check, commit, git, kinds, listed, place, repo, same, worktree, write, wtt
 
 
@@ -176,3 +176,20 @@ def repository_inside():
     commit(outside, "mine")
     wtt(p, "remove", w, "--force")
     same(run_git_fails(outside, "status"), False, "git status fails outside")
+
+
+@check("rule", "trash from before, whose note has an absolute path, comes back where it was")
+def note_from_before():
+    p = place("note_from_before")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    commit(w, "mine")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    f = note(t)
+    now = f.read_text()
+    f.write_text(now.replace('"path":".github/worktrees/w"', f'"path":"{w}"'))
+    assert f.read_text() != now, now
+    # What held the commits of private refs then.
+    git(in_trash(t), "update-ref", "--create-reflog", "refs/worktree/wtt", "HEAD")
+    same(answer(p, "restore", t["id"]), {"path": str(w), "branch": "w"})
+    same(git(w, "for-each-ref", "--format=%(refname)"), "refs/heads/main\nrefs/heads/w")

@@ -161,7 +161,7 @@ class Prompt(Terminal):
 def squashed(r, name, branch):
     """A worktree whose two commits reached main as one."""
     w = worktree(r, name, "-b", branch)
-    commit(w, "form.txt", "one\ntwo\n", "a form to log in"), commit(w, "a.txt", "changed\n", "use the form")
+    commit(w, f"{name}/form.txt", "one\ntwo\n", "a form to log in"), commit(w, f"{name}/use.txt", "it\n", "use the form")
     git(r, "merge", "-q", "--squash", branch), git(r, "commit", "-qm", f"{branch} as one")
     return w
 
@@ -554,7 +554,7 @@ def screen_clean():
         t.press("c"), t.until("nothing can go")
         # A commit of the last day may be that of an agent between two steps.
         t.until(lambda: t.line("done", "recent") and t.line("merged", "recent") and t.line("dirty", "recent"))
-        t.press("y"), t.gone("nothing can go")
+        t.press("y", ESCAPE), t.gone("nothing can go")
         same(trash(p), [])
         for w in (done, dirty, merged):
             log = Path(git(w, "rev-parse", "--absolute-git-dir")) / "logs/HEAD"

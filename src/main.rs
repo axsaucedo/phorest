@@ -735,32 +735,44 @@ fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'st
     // --force is no way out while something else is in the way.
     let force = force && blockers.iter().all(|b| facts::forceable(b.kind));
     let one = |b: &Blocker| {
-        let name = |n: &String| match b.kind {
-            "commits" => n[..n.len().min(10)].to_string(),
-            "busy" => {
-                n.rsplit_once(' ').map_or(plain(n), |(program, pid)| format!("{} with pid {pid}", plain(program)))
-            }
-            _ => plain(n),
-        };
+        let name = |n: &String| named_blocker(b.kind, n);
         let mut names = b.names.iter().take(10).map(name).collect::<Vec<_>>().join(", ");
         if b.names.len() > 10 {
             names += &format!(" and {} more, which --json names", b.names.len() - 10);
         }
-        let next = match b.kind {
-            "busy" => "; stop it or leave the folder, then run this again",
-            "locked" => "; git worktree unlock takes the lock away",
-            "nested" => "; remove that one first",
-            "main" => "; the main checkout and the main branch always stay",
-            "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
-            "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
-            "unknown" => "; without an answer nothing is removed",
-            "recent" => "; wtt remove takes it also now",
-            _ if force => "; --force keeps it in the trash for 14 days",
-            _ => "",
+        let next = match next_step(b.kind) {
+            "" if force => "; --force keeps it in the trash for 14 days",
+            next => next,
         };
         (b.kind, names, next)
     };
     blockers.iter().map(one).collect()
+}
+
+/// One name of a blocker, made fit to be read.
+fn named_blocker(kind: &str, name: &str) -> String {
+    match kind {
+        "commits" => name[..name.len().min(10)].to_string(),
+        "busy" => {
+            name.rsplit_once(' ').map_or(plain(name), |(program, pid)| format!("{} with pid {pid}", plain(program)))
+        }
+        _ => plain(name),
+    }
+}
+
+/// What to do about something that is in the way.
+fn next_step(kind: &str) -> &'static str {
+    match kind {
+        "busy" => "; stop it or leave the folder, then run this again",
+        "locked" => "; git worktree unlock takes the lock away",
+        "nested" => "; remove that one first",
+        "main" => "; the main checkout and the main branch always stay",
+        "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
+        "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
+        "unknown" => "; without an answer nothing is removed",
+        "recent" => "; wtt remove takes it also now",
+        _ => "",
+    }
 }
 
 fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Line> {

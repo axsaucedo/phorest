@@ -141,23 +141,24 @@ pub fn panel(to: To, lines: Vec<Line>, foot: Vec<Span>) {
         Line::Row(r) => width(&flat(r)),
     });
     let wide = widths.max().unwrap_or(0).max(width(&flat(&foot)) + 2);
-    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: in_ph() };
-    for (i, l) in lines.into_iter().enumerate() {
+    let w = wide + 4;
+    let mut c = Canvas::new(w, lines.len() + 1, in_ph());
+    for (y, l) in lines.iter().enumerate() {
         match l {
-            Line::Title(t) if i == 0 => pen.across('╭', &span(Ink::Title, format!(" {t} ")), '╮', wide),
-            Line::Title(t) => pen.across('├', &span(Ink::Title, format!(" {t} ")), '┤', wide),
+            Line::Title(t) => {
+                let (start, end) = if y == 0 { ('╭', '╮') } else { ('├', '┤') };
+                c.across((0, w), y, start, &span(Ink::Title, format!(" {t} ")), &[], end);
+            }
             Line::Row(r) => {
-                pen.put(Ink::Glow, "│ ");
-                r.iter().for_each(|(ink, text)| pen.put(*ink, text));
-                pen.put(Ink::Text, &" ".repeat(wide - width(&flat(&r)) + 1));
-                pen.put(Ink::Glow, "│");
-                pen.end();
+                c.put(0, y, Ink::Glow, "│");
+                c.spans(2, y, r);
+                c.put(w - 1, y, Ink::Glow, "│");
             }
         }
     }
     let blank = || span(Ink::Text, " ");
-    pen.across('╰', &[blank(), foot, blank()].concat(), '╯', wide);
-    to.print(&pen.out);
+    c.across((0, w), lines.len(), '╰', &[blank(), foot, blank()].concat(), &[], '╯');
+    to.print(&c.printed());
 }
 
 /// Prints one line outside of a frame.
@@ -165,54 +166,9 @@ pub fn line(to: To, spans: &[Span]) {
     if !to.styled() {
         return to.print(&format!("{}\n", flat(spans)));
     }
-    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: in_ph() };
-    spans.iter().for_each(|(ink, text)| pen.put(*ink, text));
-    pen.end();
-    to.print(&pen.out);
-}
-
-/// Writes text in colour and knows the place it is at.
-struct Pen {
-    out: String,
-    x: usize,
-    y: usize,
-    ph: bool,
-}
-
-impl Pen {
-    fn put(&mut self, ink: Ink, text: &str) {
-        let mut last = None;
-        for c in text.chars() {
-            let colours = colours(self.ph, ink, self.x, self.y);
-            if last != Some(colours) {
-                if let Some((r, g, b)) = colours.0 {
-                    self.out += &format!("\x1b[38;2;{r};{g};{b}m");
-                }
-                if let Some((r, g, b)) = colours.1 {
-                    self.out += &format!("\x1b[48;2;{r};{g};{b}m");
-                }
-                last = Some(colours);
-            }
-            self.out.push(c);
-            self.x += width(c.encode_utf8(&mut [0; 4]));
-        }
-        if ink != Ink::Text && last.is_some() {
-            self.out += "\x1b[0m";
-        }
-    }
-
-    /// A line of the frame with text in it.
-    fn across(&mut self, left: char, text: &[Span], right: char, wide: usize) {
-        self.put(Ink::Glow, &format!("{left}─"));
-        text.iter().for_each(|(ink, t)| self.put(*ink, t));
-        self.put(Ink::Glow, &format!("{}{right}", "─".repeat(wide + 1 - width(&flat(text)))));
-        self.end();
-    }
-
-    fn end(&mut self) {
-        self.out.push('\n');
-        (self.x, self.y) = (0, self.y + 1);
-    }
+    let mut c = Canvas::new(width(&flat(spans)), 1, in_ph());
+    c.spans(0, 0, spans);
+    to.print(&c.printed());
 }
 
 #[derive(Clone, PartialEq)]
@@ -292,6 +248,26 @@ impl Canvas {
             let x = self.spans(x, y, right);
             self.put(x, y, Ink::Text, " ");
         }
+    }
+}
+
+impl Canvas {
+    /// Its lines one below the other, for a terminal that scrolls.
+    fn printed(&self) -> String {
+        let mut out = String::new();
+        for y in 0..self.h {
+            let mut style = (None, None);
+            for cell in &self.cells[y * self.w..(y + 1) * self.w] {
+                if style != (cell.colour, cell.ground) {
+                    style = (cell.colour, cell.ground);
+                    out += "\x1b[0m";
+                    out += &sgr(cell.colour, cell.ground);
+                }
+                out += &cell.text;
+            }
+            out += if style == (None, None) { "\n" } else { "\x1b[0m\n" };
+        }
+        out
     }
 }
 

@@ -420,7 +420,7 @@ impl Screen {
         if self.typing || !self.filter.is_empty() {
             left.extend([(Ink::Glow, " / ".into()), (Ink::Text, plain(&self.filter)), (Ink::Text, " ".into())]);
         }
-        c.across(0, '╭', &left, &right, '╮');
+        c.across((0, w), 0, '╭', &left, &right, '╮');
         if self.typing {
             c.cursor = Some(((10 + width(&plain(&self.filter))).min(w - 2), 0));
         }
@@ -458,7 +458,7 @@ impl Screen {
         } else {
             Vec::new()
         };
-        c.across(h - 1, '╰', &self.message, &right, '╯');
+        c.across((0, w), h - 1, '╰', &self.message, &right, '╯');
         c
     }
 
@@ -555,6 +555,8 @@ struct Canvas {
     h: usize,
     ph: bool,
     cells: Vec<Cell>,
+    /// The column where text ends.
+    end: usize,
     /// Where one types.
     cursor: Option<(usize, usize)>,
 }
@@ -562,14 +564,14 @@ struct Canvas {
 impl Canvas {
     fn new(w: usize, h: usize, ph: bool) -> Canvas {
         let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
-        Canvas { w, h, ph, cells: vec![blank; w * h], cursor: None }
+        Canvas { w, h, ph, end: w, cells: vec![blank; w * h], cursor: None }
     }
 
     /// Writes text from this place on, as far as the line goes, and gives the place after it.
     fn put(&mut self, mut x: usize, y: usize, ink: Ink, text: &str) -> usize {
         for letter in text.chars() {
             let wide = width(letter.encode_utf8(&mut [0; 4]));
-            if y >= self.h || x + wide > self.w {
+            if y >= self.h || x + wide > self.end {
                 break;
             }
             let at = y * self.w + x;
@@ -604,14 +606,14 @@ impl Canvas {
     }
 
     /// A line of the frame with text at its left and at its right. The right one goes first when both do not fit.
-    fn across(&mut self, y: usize, start: char, left: &[Span], right: &[Span], end: char) {
-        let room = self.w - 4;
-        let left = look::fit(left.to_vec(), room);
-        self.put(0, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(self.w - 2)));
-        let x = self.spans(2, y, &left);
+    fn across(&mut self, (x, w): (usize, usize), y: usize, start: char, left: &[Span], right: &[Span], end: char) {
+        self.end = self.w;
+        let left = look::fit(left.to_vec(), w - 4);
+        self.put(x, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(w - 2)));
+        let after = self.spans(x + 2, y, &left);
         let long = width(&flat(right)) + 2;
-        if long > 2 && x + long < self.w - 1 {
-            let x = self.put(self.w - 2 - long, y, Ink::Text, " ");
+        if long > 2 && after + long < x + w - 1 {
+            let x = self.put(x + w - 2 - long, y, Ink::Text, " ");
             let x = self.spans(x, y, right);
             self.put(x, y, Ink::Text, " ");
         }

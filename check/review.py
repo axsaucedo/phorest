@@ -67,3 +67,21 @@ def short_reflogs():
     git(r, "gc", "-q", "--prune=now")
     answer(p, "restore", t["id"])
     same([c for c in mine if run_git_fails(r, "cat-file", "-e", c)], [], "lost commits")
+
+
+def restored(p, r, id):
+    """Restores after the repository went to r, and looks whether git can work with the result, wherever it is."""
+    at = answer(p, "restore", id)["path"]
+    same(git(at, "status", "--porcelain"), "")
+    assert os.path.samefile(git(at, "rev-parse", "--path-format=absolute", "--git-common-dir"), r / ".git"), at
+    return at
+
+
+@check("live", "a worktree comes back from the trash after its repository was moved")
+def moved_repository():
+    p = place("moved_repository")
+    r = repo(p / "r")
+    commit(worktree(r, "w"), "mine")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    r.rename(p / "new")
+    same(git(restored(p, p / "new", t["id"]), "branch", "--show-current"), "w")

@@ -8,6 +8,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -771,3 +772,125 @@ def screen_look_plain():
         t.press("q")
         same(t.end(), 0)
         same(re.findall(rb"\x1b\[[0-9;]*m", t.raw), [], "not one escape for a colour")
+
+
+# Motion, and odd terminals
+
+
+def place_of(look, ground):
+    """Where the ground of the selected row is, between two rows too: the middle of all its cells in the list."""
+    rows = [(y, sum(g == ground for _, _, g in l[1:-1])) for y, l in enumerate(look[1:-1])]
+    all = sum(n for _, n in rows)
+    return sum(y * n for y, n in rows) / all if all else None
+
+
+@check("published", "the selection, a panel and a number go to their place in 200 ms, fast and then settling, and no key waits for them")
+def screen_motion():
+    p, r, env = scene("screen_motion")
+    worktree(r, "last")
+    with Prompt(p, env={**env, "PH_PANE": "x"}, size=(100, 15)) as t:
+        t.film = []
+        settled(t)
+        counts = [int(m[1]) for f in t.film if (m := re.search(r"(\d+) worktrees", "".join(c[0] for c in f[0])))]
+        same((counts[0] < 5, counts[-1], counts == sorted(counts), len(set(counts)) > 2), (True, 5, True, True), counts)
+
+        for keys, sign in (("jjjj", 1), ("kkkk", -1), ("j", 1)):  # one row too is a way
+            a, t.film, start = place_of(t.look(), DEEP), [], time.time()
+            t.press(keys)
+            t.until(lambda: t.film and abs(place_of(t.film[-1], DEEP) - a) == len(keys))
+            took = time.time() - start
+            way = [(place_of(f, DEEP) - a) * sign for f in t.film]
+            same(way, sorted(way), "it never goes back")
+            between = [w for w in way if 0 < w < len(keys)]
+            assert len(between) >= 3 and took > 0.15, (way, took)
+            # The curve is over half of the way after 0.16 of the time.
+            assert sorted(way)[len(way) // 2] > len(keys) / 2, way
+
+        t.film = []
+        t.press("?"), t.until(lambda: t.line("│ q")), settled(t)
+        wide = lambda f: max(sum(c[1] == NEON for c in l) for l in f)
+        widths = [wide(f) for f in t.film]
+        assert len({w for w in widths if widths[0] < w < widths[-1]}) >= 2, widths
+        t.press(ESCAPE), settled(t)
+
+        # The state changes at once: Enter right behind the keys goes to where they lead.
+        t.press("kkkkkjjj" + ENTER)
+        code, out = t.left()
+        assert code == 0 and out.endswith("/last\n"), out
+
+
+@check("rule", "nothing is sent while nothing moves")
+def screen_silence():
+    p, r, env = scene("screen_silence")
+    with Terminal(p, env=env) as t:
+        settled(t)
+        for key in ("", "j", "?"):
+            key and t.press(key)
+            settled(t)
+            assert t.read(1.5) == b"", f"after {key!r}: {t.raw[-300:]}"
+
+
+ODD = ["a" * 200, "日本語の長い名前" * 6, f"e{chr(0x301)} accent", "two\nlines", "red\x1b[31m", "emoji 🌳🌲"]
+
+
+@check("rule", "long, wide and hostile names keep the frame straight at any size, also when the size changes under a panel")
+def screen_sizes():
+    p = place("screen_sizes")
+    r = repo(p / "r")
+    for i, n in enumerate(ODD):
+        worktree(r, n, "-b", f"b{i}", at=p / n)
+    worktree(r, "x" * 150, at=p / "x")
+
+    def straight(columns, lines):
+        rows = t.look()
+        ends = {(l[0][0], l[-1][0]) for l in rows}
+        return len(rows) == lines and ends <= {("╭", "╮"), ("│", "│"), ("│", "┃"), ("├", "┤"), ("╰", "╯")} and rows[-1][0][0] == "╰"
+
+    with Terminal(p, size=(40, 10)) as t:
+        t.until(lambda: "wtt" in t.text() and "reading" not in t.text())
+        for columns, lines in ((40, 10), (200, 50), (80, 24), (23, 6), (120, 35), (40, 10)):
+            t.resize(columns, lines)
+            t.until(lambda: straight(columns, lines))
+            for _ in ODD:
+                t.press("j"), settled(t)
+                assert BAR in t.text() and straight(columns, lines), t.text()
+            t.press(*"k" * len(ODD))
+            for key in "?dx":
+                t.press(key), t.read(0.5), settled(t)
+                assert straight(columns, lines), t.text()
+                t.resize(columns + 7, lines + 3), t.until(lambda: straight(columns + 7, lines + 3))
+                t.resize(columns, lines), t.until(lambda: straight(columns, lines))
+                t.press(ESCAPE), settled(t)
+        for columns, lines in ((12, 3), (7, 2), (1, 1), (3, 40), (200, 1), (60, 20)):
+            t.resize(columns, lines)
+            t.press("j", "?", "j", ESCAPE, "x", "n", "/", "a", ESCAPE, ESCAPE), t.read(0.2)
+            assert t.p.poll() is None, f"{columns}x{lines}"
+        t.until(lambda: straight(60, 20))
+        t.press("q")
+        same(t.end(), 0)
+
+
+@check("rule", "hundreds of worktrees scroll under the selection, and the line at the right says where one is")
+def screen_hundreds():
+    p = place("screen_hundreds")
+    r = repo(p / "r")
+    first = worktree(r, "n000")
+    admin = r / ".git/worktrees/n000"
+    # git makes the first one, the others are copies of it, which costs no process.
+    for i in range(1, 250):
+        n = f"n{i:03}"
+        shutil.copytree(first, first.parent / n), shutil.copytree(admin, admin.parent / n)
+        shutil.copy(r / ".git/refs/heads/n000", r / ".git/refs/heads" / n)
+        for f in (first.parent / n / ".git", admin.parent / n / "gitdir", admin.parent / n / "HEAD"):
+            f.write_text(f.read_text().replace("n000", n))
+    same(len(git(r, "worktree", "list").split("\n")), 251, "the fixture")
+    with Prompt(p, size=(100, 20)) as t:
+        t.until(lambda: "250 worktrees" in t.text())
+        thumb = lambda: [y for y, l in enumerate(t.look()) if l[-1][0] == "┃"]
+        assert thumb()[0] == 1
+        t.press("j" * 300), t.until(lambda: "n249" in t.selected() and thumb()[-1] == 15)
+        t.press("k" * 125), t.until(lambda: "n124" in t.selected() and 5 < thumb()[0] < 11)
+        t.press("/", "24"), t.until(lambda: "13 of 250 worktrees" in t.text()), t.press("9")
+        t.until(lambda: "n249" in t.selected())
+        t.press(ENTER)
+        same(t.left(), (0, f"{first.parent}/n249\n"))

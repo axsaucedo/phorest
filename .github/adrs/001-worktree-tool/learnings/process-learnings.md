@@ -3,3 +3,6 @@
 - 2026-12-24. The review of the ADRs by a separate worker found two ways to lose work that the author had not seen. It ran the doubtful cases on throwaway repositories instead of arguing.
 - 2026-12-24. A `cd` in the orchestrator's shell carried it into a worker's worktree. Paths are full since then.
 - 2026-12-24. With eleven runs on ten cores the load is over 200. Times measured here are only good for comparing with each other.
+- 2026-12-25. All checks and holdouts passed, and a fresh worker who was told to make the tool lose work still found twelve ways in half an hour. Checks written from a design share its blind spots. The attack belongs after each phase, not once at the end.
+- 2026-12-25. A full gate takes about 40 minutes, longer than some of the work it judges. Fixtures that are made once and copied would have paid for themselves by phase 2.
+- 2026-12-25. The limit on the size of a commit came late. Nine feature commits are over 150 lines of product code, the largest 758.

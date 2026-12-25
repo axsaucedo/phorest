@@ -490,8 +490,6 @@ impl Screen {
             News::Size(reading, i, size) if reading == wanted => self.rows[i].size = Some(size),
             News::Read(reading) if reading == wanted => {
                 self.reading = false;
-                // Nothing here is known to panic, and the check of what the terminal is like after one needs one.
-                assert!(env::var_os("WTT_PANIC").is_none(), "WTT_PANIC is set");
             }
             News::Answer(_, what, name, answer) if !what.only_reads() => {
                 self.doing = None;

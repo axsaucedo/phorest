@@ -143,10 +143,10 @@ SHELL = 'stty -g > "$1/before"; "$0" > "$1/out"; echo $? > "$1/code"; stty -g > 
 class Prompt(Terminal):
     """wtt started by a shell that sends what it prints into a file."""
 
-    def __init__(self, p, **kw):
+    def __init__(self, p, program=lib.WTT, **kw):
         self.notes = p.parent / f"{p.name}-notes"
         self.notes.mkdir(exist_ok=True)
-        super().__init__(p, "/bin/sh", "-c", SHELL, lib.WTT, self.notes, **kw)
+        super().__init__(p, "/bin/sh", "-c", SHELL, program, self.notes, **kw)
 
     def left(self):
         """The exit code of wtt and what it printed, after a look at the terminal it leaves."""
@@ -285,12 +285,22 @@ def screen_leaves():
     worktree(repo(p / "r"), "w")
     signals = {signal.SIGTERM: 143, signal.SIGINT: 130, signal.SIGHUP: 129}
     for how, code in {"q": 0, ESCAPE: 0, "\x03": 130, **signals, "panic": 101}.items():
-        with Prompt(p, env={"WTT_PANIC": "1"} if how == "panic" else {}) as t:
-            if how != "panic":
-                t.until(lambda: "w" in t.selected())
+        copy = p / "bin/wtt"
+        copy.parent.mkdir(exist_ok=True), shutil.copy(lib.WTT, copy)
+        with Prompt(p, copy) as t:
+            t.until(lambda: "w" in t.selected())
+            if how == "panic":
+                # The screen runs its own file again for a diff. Here it finds one that names a commit no git has, and it
+                # panics while it draws that.
+                t.until(lambda: "reading" not in t.text())
+                copy.unlink(), write(copy, '#!/bin/sh\necho \'{"base": "", "commits": [{"commit": "short", "subject": ""}], "files": []}\'\n')
+                copy.chmod(0o755), t.press("d")
+            else:
                 wtt = int(subprocess.check_output(["/usr/bin/pgrep", "-P", str(t.p.pid)]))
                 os.kill(wtt, how) if how in signals else t.press(how)
             same(t.left(), (code, ""), repr(how))
+        if how == "panic":
+            assert b"panicked" in t.raw
 
 
 @check("rule", "without a terminal to read keys from there is no screen, but the usage")

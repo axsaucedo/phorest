@@ -165,3 +165,14 @@ def branch_in_other_case():
     git(r, "pack-refs", "--all")
     wtt(p, "restore", t["id"])
     same(git(w, "rev-parse", "HEAD"), c)
+
+
+@check("live", "a removal does not break a worktree elsewhere whose repository lies inside")
+def repository_inside():
+    p = place("repository_inside")
+    r = repo(p / "r")
+    w = worktree(r, "w", at=p / "w")
+    outside = worktree(repo(w / "clone"), "outside", at=p / "outside")
+    commit(outside, "mine")
+    wtt(p, "remove", w, "--force")
+    same(run_git_fails(outside, "status"), False, "git status fails outside")

@@ -115,13 +115,14 @@ class Terminal:
         """Moves until this one is selected. Its line is on the screen."""
         first = lambda l: l.lstrip("│▌ ").split(" ")[0]
         self.until(lambda: self.selected() and any(first(l) == name for l in self.screen.display))
-        lines = self.screen.display
-        steps = [first(l) for l in lines].index(name) - next(y for y, l in enumerate(lines) if BAR in l)
-        for _ in range(abs(steps)):
-            if first(self.selected()) != name:
-                was = self.selected()
-                self.press("j" if steps > 0 else "k")
-                self.until(lambda: self.selected() not in ("", was))
+        for _ in range(20):
+            while self.read(0.25):  # the bar may be on its way
+                pass
+            lines = self.screen.display
+            steps = [first(l) for l in lines].index(name) - next(y for y, l in enumerate(lines) if BAR in l)
+            if not steps:
+                break
+            self.press(*("j" if steps > 0 else "k") * abs(steps))
         same(first(self.selected()), name)
 
     def end(self):

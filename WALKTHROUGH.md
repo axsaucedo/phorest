@@ -300,12 +300,12 @@ wtt list
 wtt clean
 ```
 
-- **It reads** every repository below `~/Programming` and the one you stand in. Set `WTT_ROOT` to look in one folder only. Expect some seconds with many worktrees.
+- **It reads** every repository below `~/Programming` and the one you stand in. It does not look for a repository inside another one, and does not show those without worktrees. Set `WTT_ROOT` to look in one folder only. Expect some seconds with many worktrees.
 - **These two write nothing.** `clean` without `--yes` only shows what it would take and what it would keep.
 - **Look for a mistake in `clean`:** is a worktree on the list to go whose work you still need? If so, stop there, that is a fault.
 - **The first change:** `wtt remove NAME` on one finished worktree. It moves the folder into the `.git` folder of its repository and deletes the local branch. `wtt restore NAME` undoes both.
 - **Until it is purged** a removed worktree still takes its disk space. After 14 days the next removal in that repository deletes it for good. `wtt trash --purge --days 0` does so at once, for every repository, and cannot be undone.
-- `wtt update` fetches from your real remotes and moves your local main forward. `wtt land` merges into your local main. No command undoes these two. Neither pushes.
+- `wtt update` reaches furthest: it fetches from the real remotes of every repository, also of those that `wtt list` does not show, and moves your local main forward. `wtt land` merges into your local main. No command undoes these two. Neither pushes.
 
 ## What is not there
 
@@ -320,4 +320,4 @@ wtt clean
 
 ## If something looks wrong
 
-`make test` runs all checks in about 20 minutes, and `make test ONLY=remove` only those whose name holds a word. The checks are in `check/`, those of the separate worker in `holdout/` (`make holdout`). Read `.github/adrs/001-worktree-tool/adrs/ADR-001-what-is-never-lost.md` first: it says what counts as lost work and what stops a removal. After that, `src/facts.rs` decides what is in the way and `src/effects.rs` moves things.
+`make test` runs all checks in about 20 minutes, and `make test ONLY=remove` only those whose name or description holds a word (the name of a file does not count). The checks are in `check/`, those of the separate worker in `holdout/` (`make holdout`). Read `.github/adrs/001-worktree-tool/adrs/ADR-001-what-is-never-lost.md` first: it says what counts as lost work and what stops a removal. After that, `src/facts.rs` decides what is in the way and `src/effects.rs` moves things.

@@ -6,6 +6,8 @@ set -eu
 demo=$(dirname "$0")/../../tmp/demo
 mkdir -p "$demo"
 demo=$(CDPATH= cd -- "$demo" && pwd -P)
+# Whoever runs this may stand in the old demo, and git does not work in a folder that is gone.
+cd /
 # A trashed worktree can hold folders that are not writable.
 chmod -R u+w "$demo"
 rm -rf "$demo"
@@ -100,4 +102,5 @@ theirs factory prices.txt "bolts 1" "sell bolts"
 echo "nuts 2" >>"$factory/prices.txt" # an edit in the way of that one
 
 rm -f "$demo/said"
+touch "$demo/ready"
 echo "ready: $code"

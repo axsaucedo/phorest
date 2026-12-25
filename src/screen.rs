@@ -3,7 +3,7 @@
 
 use crate::facts::{self, Facts};
 use crate::git;
-use crate::look::{self, DIM, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
+use crate::look::{self, AMBER, DIM, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
 use crate::{Failure, count, failed, human, notes, progress, short};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -59,6 +59,17 @@ enum News {
 #[derive(Clone, Copy, PartialEq)]
 enum What {
     Diff,
+    Remove,
+}
+
+impl What {
+    /// What is said while it runs.
+    fn doing(self) -> &'static str {
+        match self {
+            What::Remove => "removing",
+            What::Diff => "",
+        }
+    }
 }
 
 /// What stands over the list.
@@ -77,6 +88,8 @@ enum Kind {
     Text,
     /// The answer with this number comes here.
     Wait(usize),
+    /// Runs the command on the thing with this name if the answer is `y`.
+    Ask(What, String, Vec<OsString>),
 }
 
 /// A piece of a panel, before it is known how wide that is.
@@ -163,6 +176,10 @@ struct Screen {
     panel: Option<Panel>,
     /// How many commands were started.
     asked: usize,
+    /// What changes something right now. One at a time.
+    doing: Option<(What, String)>,
+    /// How the program ends as soon as that is done.
+    after: Option<(i32, Option<PathBuf>)>,
     /// How the program ends: its exit code, and the path to print.
     end: Option<(i32, Option<PathBuf>)>,
     /// The first line of the list that is drawn.
@@ -200,6 +217,8 @@ pub fn open() -> Result<(), Failure> {
         message: Vec::new(),
         panel: None,
         asked: 0,
+        doing: None,
+        after: None,
         end: None,
         top: 0,
         page: 0,
@@ -215,7 +234,8 @@ pub fn open() -> Result<(), Failure> {
     // Whoever still reads for the list stops soon. Nobody waits long for that.
     READING.fetch_add(1, Ordering::Relaxed);
     CHILDREN.lock().iter().flat_map(|c| c.iter()).for_each(|c| _ = unsafe { libc::kill(*c as i32, libc::SIGTERM) });
-    for _ in 0..10 {
+    let stopped = CHILDREN.lock().is_ok_and(|c| !c.is_empty());
+    for _ in 0..if stopped { 300 } else { 10 } {
         if GATE.try_write().is_ok() {
             break;
         }
@@ -346,8 +366,11 @@ impl Screen {
             if signal != 0 {
                 return (128 + signal, None);
             }
-            if let Some(end) = self.end.take() {
-                return end;
+            match self.end.take() {
+                // What changes something comes to its end first, unless it is stopped by force.
+                Some(end) if self.doing.is_some() && end.0 == 0 => self.after = Some(end),
+                Some(end) => return end,
+                None => {}
             }
             // Asked each time: a terminal that is gone has no size, and whoever changes the size may tell nobody.
             let Some((w, h)) = look::size(terminal.as_raw_fd()) else { return (129, None) };
@@ -411,6 +434,11 @@ impl Screen {
                 // Nothing here is known to panic, and the check of what the terminal is like after one needs one.
                 assert!(env::var_os("WTT_PANIC").is_none(), "WTT_PANIC is set");
             }
+            News::Answer(_, what, name, answer) if self.doing.is_some() && what != What::Diff => {
+                self.doing = None;
+                self.done(what, &name, &answer);
+                self.read();
+            }
             News::Answer(number, what, name, answer) => {
                 if matches!(self.panel, Some(Panel { kind: Kind::Wait(n), .. }) if n == number) {
                     self.panel = Some(match answer["error"].as_str() {
@@ -429,12 +457,67 @@ impl Screen {
         let (number, tell, name) = (self.asked, self.tell.clone(), name.to_string());
         let args: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
         thread::spawn(move || {
-            let gate = GATE.read();
-            let answer = command(&args);
-            drop(gate);
+            let answer = if what == What::Diff {
+                let _gate = GATE.read();
+                command(&args)
+            } else {
+                let _gate = GATE.write();
+                command(&args)
+            };
             let _ = tell.send(News::Answer(number, what, name, answer));
         });
         number
+    }
+
+    /// Starts a command that changes something. Whoever reads the list stops for it.
+    fn change(&mut self, what: What, name: String, args: &[OsString]) {
+        READING.fetch_add(1, Ordering::Relaxed);
+        self.start(what, &name, &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        self.doing = Some((what, name));
+    }
+
+    /// Says what a command that changes something has done, or why not.
+    fn done(&mut self, what: What, name: &str, answer: &Value) {
+        if let Some(why) = answer["error"].as_str() {
+            self.after = None;
+            self.panel = Some(match list(&answer["blockers"]) {
+                [] => no(name, why),
+                blockers => stays(name, blockers),
+            });
+            return;
+        }
+        self.end = self.after.take();
+        self.message = match what {
+            What::Remove => said(name, " is in the trash, t brings it back"),
+            What::Diff => Vec::new(),
+        };
+    }
+
+    /// Opens a panel that asks before something changes.
+    fn ask(&mut self, what: What, name: &str, args: &[&OsStr], title: String, parts: Vec<Part>, yes: &str) {
+        let kind = Kind::Ask(what, name.into(), args.iter().map(|a| a.to_os_string()).collect());
+        self.panel = Some(Panel::new(kind, title, parts, keys(&[("y", yes), ("any other key", "does nothing")])));
+    }
+
+    fn ask_remove(&mut self) {
+        let Some(row) = self.row() else { return };
+        let (name, path) = (plain(&row.name), row.path.clone());
+        let branch =
+            row.branch.as_ref().map_or(String::new(), |b| format!(", and its branch {} goes with it", plain(b)));
+        let mut parts = vec![
+            Part::Row(span(DIM, short(&path.to_string_lossy()))),
+            Part::Text(Ink::Text, format!("It moves to the trash{branch}. For 14 days t brings both back.")),
+        ];
+        let blockers = row.facts.as_ref().map(|f| json!(f.blockers)).unwrap_or_default();
+        parts.extend(in_the_way(list(&blockers)));
+        self.ask(
+            What::Remove,
+            &name,
+            &["remove".as_ref(), path.as_os_str()],
+            format!("remove {name}"),
+            parts,
+            "removes it",
+        );
     }
 
     /// Opens a panel that waits for the answer of a command.
@@ -503,6 +586,7 @@ impl Screen {
                 self.settle();
             }
             KeyCode::Char('/') => self.typing = true,
+            KeyCode::Char('x') if self.idle() => self.ask_remove(),
             KeyCode::Char('?') => self.panel = Some(help()),
             KeyCode::Char('d') => {
                 let Some((name, path)) = self.row().map(|r| (plain(&r.name), r.path.clone())) else { return };
@@ -513,8 +597,28 @@ impl Screen {
         }
     }
 
+    /// Only one thing changes at a time.
+    fn idle(&mut self) -> bool {
+        if let Some((what, name)) = &self.doing {
+            self.message = said(what.doing(), &format!(" {name} comes first"));
+        }
+        self.doing.is_none()
+    }
+
     fn panel_key(&mut self, key: KeyEvent) {
         let Some(panel) = &mut self.panel else { return };
+        if let Kind::Ask(what, name, args) = &panel.kind {
+            let long = panel.laid.1.len() > self.page;
+            let scrolls = matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::PageDown | KeyCode::PageUp);
+            if !(long && scrolls) {
+                let yes = (key.code == KeyCode::Char('y')).then(|| (*what, name.clone(), args.clone()));
+                self.panel = None;
+                if let Some((what, name, args)) = yes.filter(|_| self.idle()) {
+                    self.change(what, name, &args);
+                }
+                return;
+            }
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => panel.top += 1,
             KeyCode::Up | KeyCode::Char('k') => panel.top = panel.top.saturating_sub(1),
@@ -539,7 +643,7 @@ impl Screen {
     /// Something on the screen turns, because it works.
     fn turns(&self) -> bool {
         let mut programs = self.rows.iter().filter_map(|r| r.facts.as_ref()?.busy.as_ref()).flatten();
-        let waits = matches!(self.panel, Some(Panel { kind: Kind::Wait(_), .. }));
+        let waits = self.doing.is_some() || matches!(self.panel, Some(Panel { kind: Kind::Wait(_), .. }));
         self.reading || waits || programs.any(|p| p.state.as_deref() == Some("working"))
     }
 
@@ -615,7 +719,11 @@ impl Screen {
             }
             self.light(&mut c, w, body);
         }
-        let right = if self.reading {
+        let right = if let Some((what, name)) = &self.doing {
+            let mut right = self.turned(look::mark("working").into_iter().collect());
+            right.push((DIM, format!(" {} {name}", what.doing())));
+            right
+        } else if self.reading {
             let known = self.rows.iter().filter(|r| r.facts.is_some()).count();
             let mut right = self.turned(look::mark("working").into_iter().collect());
             right.push((DIM, format!(" reading {known} of {}", self.rows.len())));
@@ -730,11 +838,12 @@ impl Screen {
     }
 }
 
-const KEYS: [(&str, &str); 7] = [
+const KEYS: [(&str, &str); 8] = [
     ("j k", "or the arrows, move"),
     ("enter", "leaves and goes to the worktree"),
     ("/", "filters by a part of REPO/NAME or branch"),
     ("d", "shows what it changed since it left main"),
+    ("x", "moves it to the trash"),
     ("?", "shows the keys"),
     ("esc", "closes a panel, clears the filter, or leaves"),
     ("q", "leaves"),
@@ -746,6 +855,36 @@ fn help() -> Panel {
     Panel::new(Kind::Text, "keys".into(), parts, keys(&[("esc", "closes")]))
 }
 
+fn said(name: &str, what: &str) -> Vec<Span> {
+    vec![(Ink::Text, " ".into()), (Ink::Glow, name.into()), (DIM, format!("{what} "))]
+}
+
+/// The panel of a refusal: each thing that is in the way.
+fn stays(name: &str, blockers: &[Value]) -> Panel {
+    let mut parts = vec![Part::Row(vec![(Ink::Glow, name.into()), (Ink::Text, " stays where it is.".into())])];
+    parts.extend(in_the_way(blockers));
+    Panel::new(Kind::Text, "not done".into(), parts, keys(&[("j/k", "scrolls"), ("esc", "closes")]))
+}
+
+/// Each kind of blocker with all of its names, and with what to do about it.
+fn in_the_way(blockers: &[Value]) -> Vec<Part> {
+    let mut rows = Vec::new();
+    for b in blockers {
+        let kind = text(&b["kind"]);
+        let names = list(&b["names"]).iter().map(|n| crate::named_blocker(&kind, n.as_str().unwrap_or_default()));
+        rows.extend(
+            names
+                .enumerate()
+                .map(|(i, n)| vec![span(AMBER, if i == 0 { kind.as_str() } else { "" }), span(Ink::Text, n)]),
+        );
+        let next = crate::next_step(&kind).trim_start_matches("; ");
+        if !next.is_empty() {
+            rows.push(vec![Vec::new(), span(DIM, next)]);
+        }
+    }
+    if rows.is_empty() { vec![] } else { vec![Part::Title("in the way".into()), Part::Table(rows, &[], &[1])] }
+}
+
 /// Says why something is not done.
 fn no(name: &str, why: &str) -> Panel {
     let parts = vec![Part::Row(span(RED, "✕ not done")), Part::Text(Ink::Text, plain(why))];
@@ -755,7 +894,7 @@ fn no(name: &str, why: &str) -> Panel {
 /// The panel with the answer of a command that only reads.
 fn shown(what: What, name: &str, answer: &Value) -> Panel {
     match what {
-        What::Diff => diff(name, answer),
+        _ => diff(name, answer),
     }
 }
 

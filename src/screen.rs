@@ -637,8 +637,7 @@ impl Screen {
         let part = self.filter.to_lowercase();
         let holds = |r: &Row| {
             let repo = r.repo.rsplit('/').next().unwrap_or_default();
-            let named = format!("{repo}/{}", r.name).to_lowercase().contains(&part);
-            named || r.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
+            crate::holds(repo, &r.name, r.branch.as_deref(), &part)
         };
         (0..self.rows.len()).filter(|&i| holds(&self.rows[i])).collect()
     }

@@ -420,6 +420,12 @@ fn one<'a>(found: &[Found<'a>], word: &OsStr) -> Result<Found<'a>, Failure> {
     Err(Failure(1, text, json!({ "matches": paths })))
 }
 
+/// Is this part, which is in small letters, in REPO/NAME or in the branch?
+fn holds(repo: &str, name: &str, branch: Option<&str>, part: &str) -> bool {
+    let has = |text: &str| text.to_lowercase().contains(part);
+    has(&format!("{repo}/{name}")) || branch.is_some_and(has)
+}
+
 fn go(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
     let mut found: Vec<_> = trees(&repos).filter(|(r, t)| named(r, t, &word.to_string_lossy())).collect();
@@ -427,12 +433,8 @@ fn go(args: &Args) -> Result<(), Failure> {
     let part = word.to_string_lossy().to_lowercase();
     for main_checkout in [false, true] {
         if found.is_empty() {
-            let holds = |r: &Repo, t: &Tree| {
-                let named = format!("{}/{}", r.name(), t.name).to_lowercase().contains(&part);
-                named || t.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
-            };
             let live = trees(&repos).filter(|(_, t)| t.main_checkout == main_checkout && t.admin.is_some());
-            found = live.filter(|(r, t)| holds(r, t)).collect();
+            found = live.filter(|(r, t)| holds(&r.name(), &t.name, t.branch.as_deref(), &part)).collect();
         }
     }
     let path = &only(&found, word)?.1.path;

@@ -644,6 +644,23 @@ def screen_keys_all():
         same({r[0] for r in rows if r} >= {"j", "enter", "/", "d", "n", "x", "c", "l", "u", "t", "?", "esc", "q"}, True, t.text())
 
 
+@check("live", "the programs of the screen itself are never what is in the way, also while it still reads")
+def screen_own_programs():
+    p = place("screen_own_programs")
+    w = worktree(repo(p / "r"), "w")
+    # A du that takes long, and stands in the worktree meanwhile.
+    write(p / "bin/du", '#!/bin/sh\ncd "$3" && exec /bin/sleep 20\n'), (p / "bin/du").chmod(0o755)
+    with Terminal(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"}) as t:
+        t.until(lambda: "new" in t.selected() and "sizes" in t.text())
+        there = lambda: subprocess.run(["/usr/sbin/lsof", "-a", "-d", "cwd", "-c", "sleep", "-Fn"], capture_output=True).stdout
+        t.until(lambda: str(w).encode() in there())
+        t.press("x"), t.until("remove w"), t.press("y")
+        t.until(lambda: not w.exists(), 15)
+        t.press("q")
+        same(t.end(), 0)
+        assert b"/trash" not in there() and b"screen_own_programs" not in there(), "nothing of it runs on"
+
+
 # What is drawn
 
 

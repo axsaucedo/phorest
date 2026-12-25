@@ -212,9 +212,16 @@ fn read_repos(only: Option<&PathBuf>, all: bool) -> Result<(Vec<Repo>, Vec<Strin
     Ok((repos, unread))
 }
 
+/// A worktree and the repository that it belongs to.
+type Found<'a> = (&'a Repo, &'a Tree);
+
+fn trees(repos: &[Repo]) -> impl Iterator<Item = Found<'_>> {
+    repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)))
+}
+
 /// The paths of all linked worktrees.
 fn registered(repos: &[Repo]) -> Vec<&Path> {
-    repos.iter().flat_map(|r| &r.trees).filter(|t| !t.main_checkout).map(|t| t.path.as_path()).collect()
+    trees(repos).filter(|(_, t)| !t.main_checkout).map(|(_, t)| t.path.as_path()).collect()
 }
 
 #[derive(Serialize)]
@@ -227,8 +234,7 @@ fn list(args: &Args) -> Result<(), Failure> {
     // look like one of ours but like a program in the worktree.
     let programs = facts::programs();
     let repos = repos(args.repo.as_ref(), args.all)?;
-    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let trees: Vec<_> = trees.filter(|(_, t)| args.all || !t.main_checkout).collect();
+    let trees: Vec<_> = trees(&repos).filter(|(_, t)| args.all || !t.main_checkout).collect();
     let registered = registered(&repos);
     let worktrees = git::parallel(&trees, |(r, t)| {
         let mut f = facts::facts(r, t, &registered, programs.as_ref());
@@ -379,11 +385,10 @@ fn short(path: &str) -> String {
 }
 
 /// The worktrees that go by exactly this name, branch, REPO/NAME or path.
-fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
+fn exact<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<Found<'a>> {
     let (path, name) = (fs::canonicalize(word).ok(), word.to_string_lossy());
-    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
     let found: Vec<_> =
-        trees.filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect();
+        trees(repos).filter(|(r, t)| named(r, t, &name) || t.path == word || path.as_ref() == Some(&t.path)).collect();
     // A copy of a repository still lists the worktrees of the original, and they are not its own.
     let is_there = |path: &Path| found.iter().any(|(_, t)| t.path == path && t.admin.is_some());
     found.iter().copied().filter(|(_, t)| t.admin.is_some() || !is_there(&t.path)).collect()
@@ -394,7 +399,7 @@ fn named(repo: &Repo, tree: &Tree, name: &str) -> bool {
 }
 
 /// The one that was found, or a failure that lists what matched.
-fn only<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+fn only<'a>(found: &[Found<'a>], word: &OsStr) -> Result<Found<'a>, Failure> {
     let one = one(found, word)?;
     if one.1.admin.is_none() {
         let text = format!("the folder of {} is gone or holds something else", plain(&word.to_string_lossy()));
@@ -404,7 +409,7 @@ fn only<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &
 }
 
 /// The same, but its folder may be gone.
-fn one<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+fn one<'a>(found: &[Found<'a>], word: &OsStr) -> Result<Found<'a>, Failure> {
     let word = plain(&word.to_string_lossy());
     let paths: Vec<_> = found.iter().map(|(_, t)| t.path.to_string_lossy()).collect();
     let text = match found {
@@ -417,18 +422,16 @@ fn one<'a>(found: &[(&'a Repo, &'a Tree)], word: &OsStr) -> Result<(&'a Repo, &'
 
 fn go(args: &Args) -> Result<(), Failure> {
     let (repos, word) = (repos(None, true)?, &args.words[1]);
-    let all = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let mut found: Vec<_> = all.filter(|(r, t)| named(r, t, &word.to_string_lossy())).collect();
+    let mut found: Vec<_> = trees(&repos).filter(|(r, t)| named(r, t, &word.to_string_lossy())).collect();
     // A part finds linked worktrees first: the name of a main checkout is also in REPO/NAME of all of its worktrees.
     let part = word.to_string_lossy().to_lowercase();
     for main_checkout in [false, true] {
         if found.is_empty() {
-            let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
             let holds = |r: &Repo, t: &Tree| {
                 let named = format!("{}/{}", r.name(), t.name).to_lowercase().contains(&part);
                 named || t.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&part))
             };
-            let live = trees.filter(|(_, t)| t.main_checkout == main_checkout && t.admin.is_some());
+            let live = trees(&repos).filter(|(_, t)| t.main_checkout == main_checkout && t.admin.is_some());
             found = live.filter(|(r, t)| holds(r, t)).collect();
         }
     }
@@ -513,7 +516,7 @@ fn diff(args: &Args) -> Result<(), Failure> {
 }
 
 /// Those in the trash that had this name, branch, REPO/NAME or path.
-fn held<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<(&'a Repo, &'a Tree)> {
+fn held<'a>(repos: &'a [Repo], word: &OsStr) -> Vec<Found<'a>> {
     let (path, name) = (std::path::absolute(word).ok(), word.to_string_lossy());
     let is = |r: &Repo, t: &Tree| {
         t.note.as_ref().filter(|n| !n.path.is_empty()).is_some_and(|n| {
@@ -545,7 +548,7 @@ fn id_of(tree: &Tree) -> String {
 
 /// The one that this word means. A removal that was cut off after the move is ended, one that came to its end is not begun
 /// again.
-fn to_remove<'a>(repos: &'a [Repo], word: &OsStr) -> Result<(&'a Repo, &'a Tree), Failure> {
+fn to_remove<'a>(repos: &'a [Repo], word: &OsStr) -> Result<Found<'a>, Failure> {
     let mut found = exact(repos, word);
     if found.is_empty() {
         let held = held(repos, word);
@@ -684,7 +687,7 @@ fn clean(args: &Args) -> Result<(), Failure> {
     let programs = facts::programs();
     let repos = repos(None, false)?;
     let registered = registered(&repos);
-    let trees: Vec<_> = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t))).collect();
+    let trees: Vec<_> = trees(&repos).collect();
     let all = git::parallel(&trees, |(r, t)| facts::facts(r, t, &registered, programs.as_ref()));
     let mut done = Cleaned { finished: vec![], kept: vec![], removed: vec![], purged: vec![] };
     let mut errors = Vec::new();

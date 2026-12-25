@@ -315,9 +315,8 @@ fn read(reading: usize, tell: Sender<News>) {
     let gate = GATE.read();
     let Ok((repos, unread)) = crate::read_repos(None, false) else { return };
     drop(gate);
-    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
-    let trees: Vec<_> = trees.filter(|(_, t)| !t.main_checkout).enumerate().collect();
-    let row = |(_, (r, t)): &(usize, (&git::Repo, &git::Tree))| Row {
+    let trees: Vec<_> = crate::trees(&repos).filter(|(_, t)| !t.main_checkout).enumerate().collect();
+    let row = |(_, (r, t)): &(usize, crate::Found)| Row {
         repo: r.path.to_string_lossy().into_owned(),
         name: t.name.clone(),
         branch: t.branch.clone(),

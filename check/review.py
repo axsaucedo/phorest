@@ -21,3 +21,16 @@ def deinit_submodule():
     assert not run_git_fails(kept, "cat-file", "-e", c) and run_git_fails(s, "cat-file", "-e", c), "the fixture"
     same(kinds(listed(p)[str(w)]), {"submodule": ["sub"]})
     answer(p, "remove", "w", code=1)
+
+
+@check("live", "a commit made on a detached HEAD and left behind by a switch is named before the worktree goes")
+def left_behind():
+    p = place("left_behind")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    commit(w, "merged"), git(r, "merge", "-q", "--no-ff", "--no-edit", "w")
+    git(w, "switch", "-q", "--detach")
+    c = commit(w, "only in the reflog of HEAD")
+    git(w, "switch", "-q", "w")
+    same(git(r, "for-each-ref", "--contains", c), "", "the fixture")
+    same(kinds(answer(p, "remove", "w", code=1)), {"commits": [c]})

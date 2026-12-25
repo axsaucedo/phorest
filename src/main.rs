@@ -5,6 +5,7 @@ mod facts;
 mod git;
 mod look;
 mod mainline;
+mod screen;
 
 use effects::{Mode, No, Trashed};
 use facts::{Blocker, Facts, State};
@@ -14,6 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,14 +34,14 @@ const USAGE: [(&str, &str); 13] = [
     ("trash [--purge [--days N]]", "what can be restored, and how much disk it takes"),
     ("", "--purge: delete for good what is older than 14 or N days"),
     ("update [--repo PATH]", "fast-forwards main to origin in every repository"),
-    ("shell", "eval \"$(wtt shell)\" lets wtt go cd"),
+    ("shell", "eval \"$(wtt shell)\" lets wtt go and the screen cd"),
 ];
 
 fn print_usage(to: To) {
     let rows = USAGE.iter().map(|(c, what)| vec![span(Ink::Glow, *c), span(Ink::Text, *what)]).collect();
     let mut lines = vec![Line::Title("usage: wtt COMMAND [--json]".into())];
     lines.extend(look::table(rows, &[], &[1], to.room()).into_iter().map(Line::Row));
-    look::panel(to, lines, span(DIM, "looks in WTT_ROOT, or in ~/Programming"));
+    look::panel(to, lines, span(DIM, "wtt alone opens the screen. It looks in WTT_ROOT, or in ~/Programming"));
 }
 
 /// Why the program ends without doing what was asked: the exit code, the text, and more fields for --json.
@@ -77,7 +79,10 @@ fn main() {
     if before_dashes.clone().any(|a| a == "--help" || a == "-h") {
         return print_usage(To::Out);
     }
-    if let Err(Failure(code, text, mut more)) = parse(raw).and_then(|(run, args)| run(&args)) {
+    // The screen is for a person, and a script that forgot the command gets told so.
+    let screen = raw.is_empty() && stdin().is_terminal();
+    let done = if screen { screen::open() } else { parse(raw).and_then(|(run, args)| run(&args)) };
+    if let Err(Failure(code, text, mut more)) = done {
         if json {
             more["error"] = text.into();
             println!("{more}");
@@ -180,6 +185,13 @@ fn parse(raw: Vec<OsString>) -> Result<(Command, Args), Failure> {
 
 /// The repositories to look at. One that git cannot read is named on stderr and left out.
 fn repos(only: Option<&PathBuf>, all: bool) -> Result<Vec<Repo>, Failure> {
+    let (repos, unread) = read_repos(only, all)?;
+    unread.iter().for_each(|e| complain(e));
+    Ok(repos)
+}
+
+/// The same, with what is wrong with the ones left out.
+fn read_repos(only: Option<&PathBuf>, all: bool) -> Result<(Vec<Repo>, Vec<String>), Failure> {
     let mut found = match only {
         Some(p) => vec![git::discover(p).ok_or_else(|| failed(format!("{}: no repository there", p.display())))?],
         None => {
@@ -193,8 +205,11 @@ fn repos(only: Option<&PathBuf>, all: bool) -> Result<Vec<Repo>, Failure> {
     found.sort();
     found.dedup();
     found.retain(|common| all || git::has_linked(common));
-    let opened = git::parallel(&found, |common| git::open(common));
-    Ok(opened.into_iter().filter_map(|r| r.map_err(|e| complain(&plain(&e))).ok()).collect())
+    let (mut repos, mut unread) = (Vec::new(), Vec::new());
+    for opened in git::parallel(&found, |common| git::open(common)) {
+        opened.map_or_else(|e| unread.push(plain(&e)), |r| repos.push(r));
+    }
+    Ok((repos, unread))
 }
 
 /// The paths of all linked worktrees.
@@ -243,25 +258,9 @@ fn print_list(all: &[Facts], sizes: bool) {
 }
 
 fn list_lines(all: &[&Facts], sizes: bool) -> Vec<Line> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let number = |sign, n: Option<u64>| match n {
-        Some(0) => (DIM, format!("{sign}0")),
-        n => (Ink::Text, n.map_or("?".to_string(), |n| format!("{sign}{n}"))),
-    };
     let row = |w: &Facts| {
-        let state = serde_json::to_value(w.state).ok().and_then(|s| Some(s.as_str()?.to_string())).unwrap_or_default();
-        let ink = match w.state {
-            State::Merged | State::Squashed => look::GREEN,
-            State::Open | State::Main => Ink::Text,
-            _ => DIM,
-        };
-        let mut row = vec![
-            span(Ink::Glow, plain(&w.name)),
-            span(Ink::Text, plain(w.branch.as_deref().unwrap_or("-"))),
-            span(ink, state),
-            span(DIM, w.committed.map_or("?".into(), |c| age(now - c))),
-            vec![number('+', w.ahead), (Ink::Text, " ".into()), number('-', w.behind)],
-        ];
+        let mut row = vec![span(Ink::Glow, plain(&w.name)), span(Ink::Text, plain(w.branch.as_deref().unwrap_or("-")))];
+        row.extend(progress(w));
         if sizes {
             row.push(span(Ink::Text, w.size.map_or("?".into(), human)));
         }
@@ -285,6 +284,26 @@ fn list_lines(all: &[&Facts], sizes: bool) -> Vec<Line> {
     lines
 }
 
+/// How far a worktree is: its state, its age, and its commits against main.
+fn progress(w: &Facts) -> [Vec<Span>; 3] {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let number = |sign, n: Option<u64>| match n {
+        Some(0) => (DIM, format!("{sign}0")),
+        n => (Ink::Text, n.map_or("?".to_string(), |n| format!("{sign}{n}"))),
+    };
+    let state = serde_json::to_value(w.state).ok().and_then(|s| Some(s.as_str()?.to_string())).unwrap_or_default();
+    let ink = match w.state {
+        State::Merged | State::Squashed => look::GREEN,
+        State::Open | State::Main => Ink::Text,
+        _ => DIM,
+    };
+    [
+        span(ink, state),
+        span(DIM, w.committed.map_or("?".into(), |c| age(now - c))),
+        vec![number('+', w.ahead), (Ink::Text, " ".into()), number('-', w.behind)],
+    ]
+}
+
 fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
@@ -299,7 +318,9 @@ fn number_of(n: usize, what: &str) -> Vec<Span> {
 /// What is in the way of removing it, in a few words. The names are in the JSON.
 fn notes(w: &Facts) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
-    for b in w.blockers.iter().filter(|b| b.kind != "main") {
+    // What runs there comes first, since the others are cut first when it gets narrow.
+    let (busy, rest): (Vec<_>, Vec<_>) = w.blockers.iter().filter(|b| b.kind != "main").partition(|b| b.kind == "busy");
+    for b in busy.into_iter().chain(rest) {
         if !out.is_empty() {
             out.push((DIM, ", ".into()));
         }
@@ -421,9 +442,9 @@ fn go(args: &Args) -> Result<(), Failure> {
 }
 
 /// A program cannot change the folder of the shell that started it, a function can. What `wtt go` prints is not always a
-/// folder: with --json or --help it is shown as it is.
+/// folder: with --json or --help it is shown as it is. The screen prints nothing when no worktree is chosen.
 const SHELL: &str = r#"wtt() {
-  if [[ $1 != go ]]; then
+  if (( $# )) && [[ $1 != go ]]; then
     command wtt "$@"
     return
   fi
@@ -431,7 +452,7 @@ const SHELL: &str = r#"wtt() {
   out=$(command wtt "$@") || { local code=$?; [[ -n $out ]] && print -r -- "$out"; return $code; }
   if [[ -d $out ]]; then
     builtin cd -- "$out"
-  else
+  elif [[ -n $out ]]; then
     print -r -- "$out"
   fi
 }"#;
@@ -732,32 +753,44 @@ fn reasons(blockers: &[Blocker], force: bool) -> Vec<(&'static str, String, &'st
     // --force is no way out while something else is in the way.
     let force = force && blockers.iter().all(|b| facts::forceable(b.kind));
     let one = |b: &Blocker| {
-        let name = |n: &String| match b.kind {
-            "commits" => n[..n.len().min(10)].to_string(),
-            "busy" => {
-                n.rsplit_once(' ').map_or(plain(n), |(program, pid)| format!("{} with pid {pid}", plain(program)))
-            }
-            _ => plain(n),
-        };
+        let name = |n: &String| named_blocker(b.kind, n);
         let mut names = b.names.iter().take(10).map(name).collect::<Vec<_>>().join(", ");
         if b.names.len() > 10 {
             names += &format!(" and {} more, which --json names", b.names.len() - 10);
         }
-        let next = match b.kind {
-            "busy" => "; stop it or leave the folder, then run this again",
-            "locked" => "; git worktree unlock takes the lock away",
-            "nested" => "; remove that one or its worktrees elsewhere first",
-            "main" => "; the main checkout and the main branch always stay",
-            "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
-            "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
-            "unknown" => "; without an answer nothing is removed",
-            "recent" => "; wtt remove takes it also now",
-            _ if force => "; --force keeps it in the trash for 14 days",
-            _ => "",
+        let next = match next_step(b.kind) {
+            "" if force => "; --force keeps it in the trash for 14 days",
+            next => next,
         };
         (b.kind, names, next)
     };
     blockers.iter().map(one).collect()
+}
+
+/// One name of a blocker, made fit to be read.
+fn named_blocker(kind: &str, name: &str) -> String {
+    match kind {
+        "commits" => name[..name.len().min(10)].to_string(),
+        "busy" => {
+            name.rsplit_once(' ').map_or(plain(name), |(program, pid)| format!("{} with pid {pid}", plain(program)))
+        }
+        _ => plain(name),
+    }
+}
+
+/// What to do about something that is in the way.
+fn next_step(kind: &str) -> &'static str {
+    match kind {
+        "busy" => "; stop it or leave the folder, then run this again",
+        "locked" => "; git worktree unlock takes the lock away",
+        "nested" => "; remove that one or its worktrees elsewhere first",
+        "main" => "; the main checkout and the main branch always stay",
+        "other-disk" => "; the trash is on the disk of the git folder, so it cannot be moved there in one step",
+        "missing" => "; git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
+        "unknown" => "; without an answer nothing is removed",
+        "recent" => "; wtt remove takes it also now",
+        _ => "",
+    }
 }
 
 fn reason_rows(blockers: &[Blocker], next: bool, force: bool, to: To) -> Vec<Line> {

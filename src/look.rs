@@ -4,6 +4,7 @@
 use std::env;
 use std::io::{IsTerminal, stderr, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Set for --json, which has no colour on either stream.
 pub static PLAIN: AtomicBool = AtomicBool::new(false);
@@ -14,8 +15,26 @@ const NEON_DEEP: Rgb = (55, 13, 77);
 /// Outside of ph what glows turns through these by its place.
 const STOPS: [Rgb; 3] = [(168, 112, 255), (0, 176, 255), (255, 94, 135)];
 const SPAN: f64 = 56.0;
+/// What a panel stands before is drawn with this much of its light.
+const DIMMED: f64 = 0.45;
 
-type Rgb = (u8, u8, u8);
+/// How long something on the screen is on its way.
+pub const MOVE: Duration = Duration::from_millis(200);
+/// How long a mark that turns stays as it is.
+pub const STEP: Duration = Duration::from_millis(150);
+const WORKING: [&str; 4] = ["◐", "◓", "◑", "◒"];
+
+/// The part of the way after this part of the time: fast at first, then settling.
+pub fn ease(time: f64) -> f64 {
+    1.0 - (1.0 - time.clamp(0.0, 1.0)).powi(4)
+}
+
+/// The mark of one that works, turned by this many steps. Any other text stays as it is.
+pub fn turned(text: String, steps: usize) -> String {
+    if text.trim_end() == WORKING[0] { text.replace(WORKING[0], WORKING[steps % 4]) } else { text }
+}
+
+pub type Rgb = (u8, u8, u8);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ink {
@@ -35,7 +54,7 @@ pub const RED: Ink = Ink::Is((255, 92, 92));
 /// The mark of an agent's state, as ph names it.
 pub fn mark(state: &str) -> Option<Span> {
     let (mark, ink) = match state {
-        "working" => ("◐", Ink::Is((79, 163, 255))),
+        "working" => (WORKING[0], Ink::Is((79, 163, 255))),
         "blocked" => ("▲", AMBER),
         "done" => ("●", GREEN),
         "idle" => ("○", DIM),
@@ -75,11 +94,21 @@ impl To {
         if !self.styled() {
             return None;
         }
-        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-        let fd = if self == To::Out { 1 } else { 2 };
-        let known = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0 && size.ws_col > 0;
-        Some(if known { (size.ws_col as usize).saturating_sub(4).max(8) } else { 76 })
+        let columns = size(if self == To::Out { 1 } else { 2 }).map_or(0, |s| s.0);
+        Some(if columns > 0 { columns.saturating_sub(4).max(8) } else { 76 })
     }
+}
+
+/// The columns and lines of a terminal, 0 if it does not know them. None if it is no terminal, or not any more.
+pub fn size(fd: i32) -> Option<(usize, usize)> {
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0;
+    ok.then_some((size.ws_col as usize, size.ws_row as usize))
+}
+
+/// In a pane of ph.
+pub fn in_ph() -> bool {
+    env::var_os("PH_PANE").is_some()
 }
 
 pub enum Line {
@@ -112,7 +141,7 @@ pub fn panel(to: To, lines: Vec<Line>, foot: Vec<Span>) {
         Line::Row(r) => width(&flat(r)),
     });
     let wide = widths.max().unwrap_or(0).max(width(&flat(&foot)) + 2);
-    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: env::var_os("PH_PANE").is_some() };
+    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: in_ph() };
     for (i, l) in lines.into_iter().enumerate() {
         match l {
             Line::Title(t) if i == 0 => pen.across('╭', &span(Ink::Title, format!(" {t} ")), '╮', wide),
@@ -136,7 +165,7 @@ pub fn line(to: To, spans: &[Span]) {
     if !to.styled() {
         return to.print(&format!("{}\n", flat(spans)));
     }
-    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: env::var_os("PH_PANE").is_some() };
+    let mut pen = Pen { out: String::new(), x: 0, y: 0, ph: in_ph() };
     spans.iter().for_each(|(ink, text)| pen.put(*ink, text));
     pen.end();
     to.print(&pen.out);
@@ -154,7 +183,7 @@ impl Pen {
     fn put(&mut self, ink: Ink, text: &str) {
         let mut last = None;
         for c in text.chars() {
-            let colours = self.colours(ink);
+            let colours = colours(self.ph, ink, self.x, self.y);
             if last != Some(colours) {
                 if let Some((r, g, b)) = colours.0 {
                     self.out += &format!("\x1b[38;2;{r};{g};{b}m");
@@ -172,18 +201,6 @@ impl Pen {
         }
     }
 
-    /// The colour of the text and of the ground at this place.
-    fn colours(&self, ink: Ink) -> (Option<Rgb>, Option<Rgb>) {
-        let ground = if self.ph { NEON_DEEP } else { mix((0, 0, 0), STOPS[0], 0.3) };
-        let glow = if self.ph { NEON } else { turn(self.x, self.y) };
-        match ink {
-            Ink::Text => (None, None),
-            Ink::Glow => (Some(glow), None),
-            Ink::Title => (Some(glow), Some(ground)),
-            Ink::Is(colour) => (Some(colour), None),
-        }
-    }
-
     /// A line of the frame with text in it.
     fn across(&mut self, left: char, text: &[Span], right: char, wide: usize) {
         self.put(Ink::Glow, &format!("{left}─"));
@@ -196,6 +213,27 @@ impl Pen {
         self.out.push('\n');
         (self.x, self.y) = (0, self.y + 1);
     }
+}
+
+/// The colour of the text and of the ground at a place.
+pub fn colours(ph: bool, ink: Ink, x: usize, y: usize) -> (Option<Rgb>, Option<Rgb>) {
+    let glow = if ph { NEON } else { turn(x, y) };
+    match ink {
+        Ink::Text => (None, None),
+        Ink::Glow => (Some(glow), None),
+        Ink::Title => (Some(glow), Some(ground(ph))),
+        Ink::Is(colour) => (Some(colour), None),
+    }
+}
+
+/// What a selected row stands on.
+pub fn ground(ph: bool) -> Rgb {
+    if ph { NEON_DEEP } else { mix((0, 0, 0), STOPS[0], 0.3) }
+}
+
+/// The colour of something behind a panel. The terminal's own colour is not known, so a light grey stands for it.
+pub fn dimmed(colour: Option<Rgb>) -> Rgb {
+    mix((0, 0, 0), colour.unwrap_or((229, 229, 229)), DIMMED)
 }
 
 fn mix(a: Rgb, b: Rgb, part: f64) -> Rgb {
@@ -243,12 +281,12 @@ pub fn table(rows: Vec<Vec<Vec<Span>>>, right: &[usize], give: &[usize], room: O
     rows.into_iter().map(line).collect()
 }
 
-fn flat(spans: &[Span]) -> String {
+pub fn flat(spans: &[Span]) -> String {
     spans.iter().map(|s| s.1.as_str()).collect()
 }
 
 /// A name loses its middle, since both of its ends tell it from others. Text of several pieces loses its end.
-fn fit(spans: Vec<Span>, room: usize) -> Vec<Span> {
+pub fn fit(spans: Vec<Span>, room: usize) -> Vec<Span> {
     if width(&flat(&spans)) <= room {
         return spans;
     }
@@ -269,13 +307,37 @@ fn fit(spans: Vec<Span>, room: usize) -> Vec<Span> {
     out
 }
 
-fn middle(text: &str, room: usize) -> String {
+pub fn middle(text: &str, room: usize) -> String {
     if width(text) <= room {
         return text.to_string();
     }
     let room = room.saturating_sub(1);
     let tail: String = start(text.chars().rev(), room / 2).chars().rev().collect();
     format!("{}…{tail}", start(text.chars(), room - room / 2))
+}
+
+/// Text in lines that fit. A word that is longer than a line goes on in the next one.
+pub fn wrapped(text: &str, room: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let last = lines.last_mut().unwrap();
+        if !last.is_empty() && width(last) + 1 + width(word) <= room {
+            *last += " ";
+            *last += word;
+            continue;
+        }
+        let mut rest = word;
+        while !rest.is_empty() {
+            let part = start(rest.chars(), room.max(2));
+            rest = &rest[part.len()..];
+            if lines.last().is_some_and(|l| !l.is_empty()) {
+                lines.push(part)
+            } else {
+                *lines.last_mut().unwrap() = part
+            }
+        }
+    }
+    lines
 }
 
 /// As many of the letters as fit.

@@ -37,7 +37,7 @@ This lasts until you close the shell. Do the tour in its order, since each step 
 
 ## Feature tour
 
-Each picture is a rendering of the program's real output, typed into a real zsh by `docs/walkthrough/render.py`, and not a photograph of a window. It has the colours of a ph pane, without the light that the shader of ph adds. The pictures call the demo folder `~`, so your paths are longer. Your hashes, IDs and process numbers differ, and your prompt does too.
+Each picture is a rendering of the program's real output, typed into a real zsh by `docs/walkthrough/render.py`, and not a photograph of a window. It has the colours of a ph pane, without the light that the shader of ph adds. Most pictures call the demo folder `~`, so your paths are longer. Your hashes, IDs and process numbers differ, and your prompt does too.
 
 ### 1. See every worktree on one screen
 
@@ -104,7 +104,7 @@ With `payment` selected, press `x`, then `y`. Then Escape and `q`.
 ![A panel that says payment stays where it is, and names the files, the commits and the programs in the way](docs/walkthrough/06-refused.svg)
 *`x` and `y` on `payment`, in a terminal of 110 by 30.*
 
-- **Right:** nothing is removed. It names the edit, the untracked file, the ignored `.env`, both commits, and your shell.
+- **Right:** nothing is removed. It names the edit, the untracked file, the ignored `.env`, both commits, your shell, and the `wtt` you run in there. The question before `y` names them already.
 - **Broken:** the worktree is gone, or one of these is not named. This is the promise of the tool, so it matters more than any other step.
 
 ### 7. The same list as text
@@ -135,7 +135,7 @@ git status
 *The three commands, in a terminal of 110 by 30.*
 
 - **Right:** a new worktree with a branch `coupons` from an up to date main, and you are in it.
-- **Broken:** it lies outside of `.github/worktrees`, or `git status` in `shop` itself shows a new folder.
+- **Broken:** it lies outside of `.github/worktrees`, or `git -C $WTT_ROOT/shop status` shows a new folder.
 
 ### 9. Jump by a part of the name
 
@@ -287,7 +287,7 @@ NO_COLOR=1 wtt list
 - **Right:** the first turns through purple, blue and pink, for terminals without the shader of ph. The second has no colour and no frame, as in a pipe.
 - **Broken:** the second one still has colour.
 
-The keys `n`, `c`, `u`, `l` and `t` do steps 8 and 12 to 16 from the screen. Each says what it will do and waits for `y`. When you are done, close the shell and delete the clone.
+The keys `n`, `c`, `u`, `l` and `t` do steps 8 and 12 to 16 from the screen. Each says what it will do and waits for `y`. `l` is only there for a worktree with work to land. Escape closes a panel, and leaves the screen when none is open. When you are done, close the shell and delete the clone.
 
 ## Try it on your own things
 

@@ -260,7 +260,7 @@ git -C $WTT_ROOT/shop --no-pager log --graph --oneline -5
 
 ### 17. Feed it to a script
 
-Every command but `shell` takes `--json`.
+Every command takes `--json`.
 
 ```sh
 wtt list --json | python3 -m json.tool | head -24

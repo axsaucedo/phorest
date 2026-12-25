@@ -925,7 +925,11 @@ impl Screen {
         } else {
             Vec::new()
         };
-        let left = if self.message.is_empty() { self.foot(w - 6 - width(&flat(&right))) } else { self.message.clone() };
+        let left = if self.message.is_empty() {
+            self.foot(w.saturating_sub(6 + width(&flat(&right))))
+        } else {
+            self.message.clone()
+        };
         c.across((0, w), h - 1, '╰', &left, &right, '╯');
         self.draw_panel(&mut c);
         c
@@ -965,7 +969,11 @@ impl Screen {
         };
         let edge = if c.w > 60 { 4 } else { 0 };
         let room = panel.lay(c.w - 2 * edge - 4);
-        let (w, h) = (room + 4, (panel.laid.1.len() + 2).min(if c.h > 16 { c.h - 2 } else { c.h }));
+        let (lines, most) = (panel.laid.1.len(), if c.h > 16 { c.h - 2 } else { c.h });
+        // A short panel has air above and below its text.
+        let air = usize::from(lines + 4 <= most);
+        let (w, h) = (room + 4, (lines + 2 + 2 * air).min(most));
+        let long = lines + 2 > h;
         let to = [(c.w - w) / 2, (c.h - h) / 2, w, h].map(|n| n as f64);
         if self.frame.to[2] == 0.0 {
             // It opens from its middle.
@@ -973,20 +981,21 @@ impl Screen {
         }
         self.frame.go(to);
         let [x, y, w, h] = if self.plain { to } else { self.frame.now() }.map(|n| n.round() as usize);
-        let (w, h) = (w.max(6), h.max(2));
+        let (w, h) = (w.max(6), h.max(2 + 2 * air));
 
         c.fade();
-        let body = h - 2;
+        let (first, body) = (y + 1 + air, h - 2 - 2 * air);
         self.page = body.max(1);
         let selected = if let Kind::Trash(_, at) = panel.kind { Some(at) } else { None };
         if let Some(at) = selected {
             panel.top = panel.top.min(at).max((at + 1).saturating_sub(body));
         }
-        panel.top = panel.top.min(panel.laid.1.len().saturating_sub(body));
+        panel.top = panel.top.min(lines.saturating_sub(body));
         c.across((x, w), y, '╭', &span(Ink::Title, format!(" {} ", panel.title)), &[], '╮');
-        for n in 0..body {
-            let at = y + 1 + n;
+        for at in y + 1..y + h - 1 {
             c.put(x, at, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
+        }
+        for (n, at) in (first..first + body).enumerate() {
             c.end = x + w - 2;
             match panel.laid.1.get(panel.top + n) {
                 Some(Line::Title(t)) => c.across((x, w), at, '├', &span(Ink::Title, format!(" {t} ")), &[], '┤'),
@@ -996,15 +1005,14 @@ impl Screen {
             c.end = c.w;
         }
         if let Kind::New(name) = &panel.kind {
-            c.cursor = Some(((x + 4 + width(&plain(name))).min(x + w - 3), (y + 1).min(c.h - 1)));
+            c.cursor = Some(((x + 4 + width(&plain(name))).min(x + w - 3), first.min(c.h - 1)));
         }
         if let Some(at) = selected {
             panel.bar.go([(at - panel.top) as f64]);
-            c.light(if self.plain { panel.bar.to } else { panel.bar.now() }[0], (x, w), y + 1, body);
+            c.light(if self.plain { panel.bar.to } else { panel.bar.now() }[0], (x, w), first, body);
         }
-        let long = panel.laid.1.len() > body;
-        if long {
-            c.thumb(x + w - 1, y + 1, body, panel.top, panel.laid.1.len());
+        if long && lines > body {
+            c.thumb(x + w - 1, first, body, panel.top, lines);
         }
         let mut foot = [span(Ink::Text, " "), panel.foot.clone()].concat();
         if long && selected.is_none() {

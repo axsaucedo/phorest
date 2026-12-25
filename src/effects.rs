@@ -432,8 +432,8 @@ fn point(admin: &Path, at: &Path, note: &Note) -> Result<(), String> {
     Ok(())
 }
 
-/// Holds the commits that only a private ref, the branch of a stopped rebase or the reflog of a detached HEAD has, each by an ordinary ref, because
-/// `git gc` does not count the private refs of a linked worktree.
+/// Holds the commits that only a private ref, the branch of a stopped rebase, a stopped merge or the reflog of a detached
+/// HEAD has, each by an ordinary ref, because `git gc` does not count the private refs of a linked worktree.
 fn keep(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String> {
     let private = ["refs/worktree", "refs/bisect", "refs/rewritten"];
     let list = git::read(git(at, &["for-each-ref", "--format=%(objectname)"]).args(private));
@@ -442,7 +442,8 @@ fn keep(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String>
     commits.extend(note.tip.clone());
     // git gc does not count what only these files name.
     for file in ["MERGE_AUTOSTASH", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-        commits.extend(fs::read_to_string(admin.join(file)).unwrap_or_default().lines().map(String::from));
+        let named = fs::read_to_string(admin.join(file)).unwrap_or_default().lines().map(String::from).collect();
+        commits.extend(facts::still_there(at, named).ok_or("git rev-list failed")?);
     }
     commits.extend(facts::left_behind(at, admin).ok_or("git rev-list failed")?);
     commits.sort();

@@ -259,3 +259,14 @@ def repository_inside_named():
     for n, x in zip("ab", (a, b)):
         git(x, "worktree", "remove", p / f"outside-{n}")
     answer(p, "remove", w, "--force")
+
+
+@check("live", "a merge whose commit git has deleted already does not stop a removal")
+def merge_already_gone():
+    p = place("merge_already_gone")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    c = git(w, "commit-tree", "-m", "gone", "-p", "HEAD", "HEAD^{tree}")
+    git(w, "merge", "-q", "--no-ff", "--no-commit", c), git(r, "gc", "-q", "--prune=now")
+    assert run_git_fails(r, "cat-file", "-e", c), "the fixture"
+    answer(p, "restore", answer(p, "remove", "w", "--force")["removed"]["id"])

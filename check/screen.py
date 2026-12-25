@@ -656,6 +656,7 @@ def screen_foot():
         assert not re.search("enter|diff|remove|land|filter", foot(t)), "there is nothing to do that with"
         commit(worktree(r, "open"), "x"), worktree(r, "fresh")
         t.press("n"), t.until("new worktree"), t.press("a", ENTER), t.until(lambda: t.line("y", "makes it")), t.press("y")
+        t.until("a is made"), t.press("k")  # what was done stands there until the next key
         t.until(lambda: all(k in foot(t) for k in ("enter", "d diff", "x remove", "/ filter", "? keys")))
         t.select("open"), t.until(lambda: "l land" in foot(t))
         t.select("fresh"), t.until(lambda: "l land" not in foot(t)), "without a commit there is nothing to land"

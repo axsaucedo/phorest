@@ -26,31 +26,29 @@ FRAME_END = b"\x1b[?2026l"
 
 
 class Terminal:
-    """A terminal with a program in it. `pipe` sends what the program prints into a pipe, as the zsh function does."""
+    """A terminal with a program in it, wtt if no other is named."""
 
-    def __init__(self, p, *cmd, size=(100, 30), pipe=False, cwd=None, env=None):
+    def __init__(self, p, *cmd, size=(100, 30), cwd=None, env=None):
         self.screen = pyte.Screen(*size)
         self.stream = pyte.ByteStream(self.screen)
         self.raw, self.rest, self.frames, self.film = b"", b"", 0, None
         self.main, self.side = pty.openpty()
         self.resize(*size, first=True)
-        self.before = termios.tcgetattr(self.side)
 
         def own():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
         env = {**lib.ENV, "WTT_ROOT": str(p), "TERM": "xterm-256color", **(env or {})}
-        out = subprocess.PIPE if pipe else self.side
-        self.p = subprocess.Popen(cmd or [lib.WTT], cwd=cwd or p, env=env, stdin=self.side, stdout=out, stderr=self.side, preexec_fn=own)
+        self.p = subprocess.Popen(cmd or [lib.WTT], cwd=cwd or p, env=env, stdin=self.side, stdout=self.side, stderr=self.side, preexec_fn=own)
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
         self.p.poll() is None and self.p.kill()
-        self.p.wait()
-        self.p.stdout and self.p.stdout.close()
+        while self.p.poll() is None:  # a program does not end before somebody has read what it wrote
+            self.read(0.05)
         os.close(self.main), os.close(self.side)
 
     def resize(self, columns, lines, first=False):
@@ -122,20 +120,38 @@ class Terminal:
         raise AssertionError(f"{name} cannot be reached\n{self.text()}")
 
     def end(self):
-        """Waits for the program to leave. The exit code and what it printed into the pipe."""
+        """Waits for the program to leave, and gives its exit code."""
         end = time.time() + 60
         while self.p.poll() is None:
             assert time.time() < end, f"it does not leave\n{self.text()}"
             self.read(0.05)
         while self.read(0.05):
             pass
-        return self.p.returncode, self.p.stdout.read().decode() if self.p.stdout else None
+        return self.p.returncode
 
-    def given_back(self):
-        """The terminal is as it was before."""
-        same(termios.tcgetattr(self.side), self.before, "the settings of the terminal")
-        last = lambda mode: re.findall(rb"\x1b\[\?%d([hl])" % mode, self.raw)[-1:]
-        same((last(1049), last(25)), ([b"l"], [b"h"]), "the other screen is left, the cursor is back")
+
+# A shell runs wtt, as at any prompt, and stty says what the terminal is like before and after.
+SHELL = 'stty -g > "$1/before"; "$0" > "$1/out"; echo $? > "$1/code"; stty -g > "$1/after"'
+
+
+class Prompt(Terminal):
+    """wtt started by a shell that sends what it prints into a file."""
+
+    def __init__(self, p, **kw):
+        self.notes = p.parent / f"{p.name}-notes"
+        self.notes.mkdir(exist_ok=True)
+        super().__init__(p, "/bin/sh", "-c", SHELL, lib.WTT, self.notes, **kw)
+
+    def left(self):
+        """The exit code of wtt and what it printed, after a look at the terminal it leaves."""
+        self.end()
+        before, after, code, out = ((self.notes / n).read_text() for n in ("before", "after", "code", "out"))
+        # macOS sets PENDIN by itself when a terminal goes back to whole lines, until somebody reads one.
+        plain = lambda s: re.sub(r"lflag=(\w+)", lambda m: f"lflag={int(m[1], 16) & ~termios.PENDIN:x}", s)
+        same(plain(after), plain(before), "the settings of the terminal")
+        last = lambda mode: re.findall(rb"\x1b\[\?%d([hl])" % mode, self.raw)[-1]
+        same([last(m) for m in (1049, 25, 7, 2004)], [b"l", b"h", b"h", b"l"], "the first screen, the cursor, the line wrap, plain pastes")
+        return int(code), out
 
 
 def squashed(r, name, branch):
@@ -162,7 +178,7 @@ def screen_event():
     before, tip = whole(r, w), git(r, "rev-parse", "feat/login")
     program = sleeper(w)
     try:
-        with Terminal(p, pipe=True) as t:
+        with Prompt(p) as t:
             t.until(lambda: t.line("belt") and t.line("cart") and t.line("login"))
             t.press("/", "log")
             t.until(lambda: not t.line("belt") and not t.line("cart") and t.line("login", "squashed"))
@@ -198,8 +214,7 @@ def screen_event():
             back(before, r, w)
             same(trash(p), [])
             t.press("q")
-            same(t.end(), (0, ""))
-            t.given_back()
+            same(t.left(), (0, ""))
     finally:
         program.kill(), program.wait()
 
@@ -218,3 +233,64 @@ def screen_shell():
             after = t.raw.decode().rsplit("\x1b[?1049l", 1)[1]
             lines = re.sub(r"\x1b\[[0-9;?]*[a-z]", "", after).split()
             same(" ".join(lines), want, repr(keys))
+
+
+# The list, and the ways to leave
+
+
+@check("live", "the names are there before anything else is known, then the facts, and the sizes come last")
+def screen_names_first():
+    p = place("screen_names_first")
+    r = repo(p / "r")
+    for n in ("one", "two", "three"):
+        commit(worktree(r, n), n)
+    for name, path in {"lsof": "/usr/sbin/lsof", "du": "/usr/bin/du"}.items():
+        write(p / "bin" / name, f'#!/bin/sh\nsleep 1\nexec {path} "$@"\n'), (p / "bin" / name).chmod(0o755)
+    with Terminal(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"}) as t:
+        t.until(lambda: all(t.line(n) for n in ("one", "two", "three")))
+        assert not t.line("open") and not t.line("only here"), "names only"
+        t.press("j")
+        t.until(lambda: "three" in t.selected())  # by name: one, three, two
+        assert not t.line("open"), "keys work before the answers are here"
+        t.until(lambda: all(t.line(n, "open", "1 commit only here") for n in ("one", "two", "three")))
+        size = subprocess.check_output(["/usr/bin/du", "-sk", r / ".github/worktrees/one"]).split()[0].decode()
+        assert not t.line("one", f"{size}K"), "no size yet"
+        t.until(lambda: all(t.line(n, f"{size}K") for n in ("one", "two", "three")))
+        t.until(lambda: "reading" not in t.text())
+
+
+@check("rule", "j and k, the arrows and C-j and C-k move the selection, and it stops at the ends")
+def screen_moves():
+    p = place("screen_moves")
+    a, b = repo(p / "a"), repo(p / "b")
+    worktree(a, "a1"), worktree(a, "a2"), worktree(b, "b1")
+    with Terminal(p) as t:
+        for down, up in (("j", "k"), ("\x1b[B", "\x1b[A"), ("\n", "\x0b"), ("\x1bOB", "\x1bOA")):
+            t.until(lambda: "a1" in t.selected())
+            for name in ("a2", "b1"):
+                t.press(down), t.until(lambda: name in t.selected())
+            t.press(down, down, up), t.until(lambda: "a2" in t.selected())
+            t.press(up, up, up, up), t.until(lambda: "a1" in t.selected())
+
+
+@check("live", "however the screen is left, the terminal is as it was, the exit code says how, and nothing is printed")
+def screen_leaves():
+    p = place("screen_leaves")
+    worktree(repo(p / "r"), "w")
+    signals = {signal.SIGTERM: 143, signal.SIGINT: 130, signal.SIGHUP: 129}
+    for how, code in {"q": 0, ESCAPE: 0, "\x03": 130, **signals, "panic": 101}.items():
+        with Prompt(p, env={"WTT_PANIC": "1"} if how == "panic" else {}) as t:
+            if how != "panic":
+                t.until(lambda: "w" in t.selected())
+                wtt = int(subprocess.check_output(["/usr/bin/pgrep", "-P", str(t.p.pid)]))
+                os.kill(wtt, how) if how in signals else t.press(how)
+            same(t.left(), (code, ""), repr(how))
+
+
+@check("rule", "without a terminal to read keys from there is no screen, but the usage")
+def screen_script():
+    p = place("screen_script")
+    worktree(repo(p / "r"), "w")
+    r = lib.wtt(p)
+    same((r.returncode, r.stdout), (2, b""))
+    assert b"usage" in r.stderr

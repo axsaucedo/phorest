@@ -512,10 +512,9 @@ impl Screen {
     }
 
     /// Starts a command. Its answer comes as news, and to the panel with the number that this gives back.
-    fn start(&mut self, what: What, name: &str, args: &[&OsStr]) -> usize {
+    fn start(&mut self, what: What, name: String, args: Vec<OsString>) -> usize {
         self.asked += 1;
-        let (number, tell, name) = (self.asked, self.tell.clone(), name.to_string());
-        let args: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
+        let (number, tell) = (self.asked, self.tell.clone());
         thread::spawn(move || {
             // Which ones are finished is asked with a look at all programs, as before a removal.
             let answer = if what.only_reads() && what != What::Finished {
@@ -531,9 +530,9 @@ impl Screen {
     }
 
     /// Starts a command that changes something. Whoever reads the list stops for it.
-    fn change(&mut self, what: What, name: String, args: &[OsString]) {
+    fn change(&mut self, what: What, name: String, args: Vec<OsString>) {
         READING.fetch_add(1, Ordering::Relaxed);
-        self.start(what, &name, &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        self.start(what, name.clone(), args);
         self.doing = Some((what, name));
     }
 
@@ -576,76 +575,57 @@ impl Screen {
     }
 
     /// Opens a panel that asks before something changes.
-    fn ask(&mut self, what: What, name: &str, args: &[&OsStr], title: String, parts: Vec<Part>, yes: &str) {
-        let kind = Kind::Ask(what, name.into(), args.iter().map(|a| a.to_os_string()).collect());
-        self.panel = Some(Panel::new(kind, title, parts, question(yes)));
+    fn ask(&mut self, what: What, name: String, args: Vec<OsString>, title: String, parts: Vec<Part>, yes: &str) {
+        self.panel = Some(Panel::new(Kind::Ask(what, name, args), title, parts, question(yes)));
     }
 
     fn ask_remove(&mut self) {
         let Some(row) = self.row() else { return };
-        let (name, path) = (plain(&row.name), row.path.clone());
+        let (name, args) = (plain(&row.name), vec!["remove".into(), row.path.clone().into()]);
         let branch =
             row.branch.as_ref().map_or(String::new(), |b| format!(", and its branch {} goes with it", plain(b)));
         let mut parts = vec![
-            Part::Row(span(DIM, short(&path.to_string_lossy()))),
+            Part::Row(span(DIM, short(&row.path.to_string_lossy()))),
             Part::Text(Ink::Text, format!("It moves to the trash{branch}. For 14 days t brings both back.")),
         ];
         parts.extend(in_the_way(row.facts.iter().flat_map(|f| &f.blockers)));
-        self.ask(
-            What::Remove,
-            &name,
-            &["remove".as_ref(), path.as_os_str()],
-            format!("remove {name}"),
-            parts,
-            "removes it",
-        );
+        let title = format!("remove {name}");
+        self.ask(What::Remove, name, args, title, parts, "removes it");
     }
 
     fn ask_land(&mut self) {
         let Some(row) = self.row() else { return };
-        let (name, path) = (plain(&row.name), row.path.clone());
+        let (name, args) = (plain(&row.name), vec!["land".into(), row.path.clone().into()]);
+        let ahead = row.facts.as_ref().and_then(|f| f.ahead);
+        let ahead = ahead.map_or(String::new(), |n| format!(" with its {}", count(n as usize, "commit")));
         let branch = plain(row.branch.as_deref().unwrap_or("-"));
-        let ahead =
-            row.facts.as_ref().and_then(|f| f.ahead).map(|n| format!(" with its {}", count(n as usize, "commit")));
+        let merge = format!("Main is brought up to date, and a merge commit brings in {branch}{ahead}.");
         let mut parts = vec![
             Part::Row(span(DIM, short(&row.repo))),
-            Part::Text(
-                Ink::Text,
-                format!(
-                    "Main is brought up to date, and a merge commit brings in {branch}{}.",
-                    ahead.unwrap_or_default()
-                ),
-            ),
+            Part::Text(Ink::Text, merge),
             Part::Text(Ink::Text, "Then the worktree moves to the trash. Nothing is pushed.".into()),
         ];
         // The commits that only it has are what lands.
-        let blockers = row.facts.iter().flat_map(|f| &f.blockers).filter(|b| b.kind != "commits");
-        parts.extend(in_the_way(blockers));
-        self.ask(What::Land, &name, &["land".as_ref(), path.as_os_str()], format!("land {name}"), parts, "lands it");
+        parts.extend(in_the_way(row.facts.iter().flat_map(|f| &f.blockers).filter(|b| b.kind != "commits")));
+        let title = format!("land {name}");
+        self.ask(What::Land, name, args, title, parts, "lands it");
     }
 
-    fn ask_restore(&mut self, t: &Trashed) {
+    fn ask_restore(&mut self, t: Trashed) {
         let name = plain(&t.name());
         let parts = vec![
             Part::Row(span(DIM, short(&t.path))),
             Part::Text(Ink::Text, "It goes back there as it was, with its branch and its changes.".into()),
         ];
-        let title = format!("restore {name}");
-        self.ask(
-            What::Restore,
-            &name,
-            &["restore".as_ref(), "--".as_ref(), t.id.as_ref()],
-            title,
-            parts,
-            "restores it",
-        );
+        let (title, args) = (format!("restore {name}"), vec!["restore".into(), "--".into(), t.id.into()]);
+        self.ask(What::Restore, name, args, title, parts, "restores it");
     }
 
     /// Opens a panel that waits for the answer of a command.
-    fn wait(&mut self, what: What, name: &str, args: &[&OsStr]) {
-        let kind = Kind::Wait(self.start(what, name, args));
-        self.panel =
-            Some(Panel::new(kind, name.into(), vec![Part::Row(working("reading"))], keys(&[("esc", "closes")])));
+    fn wait(&mut self, what: What, name: String, args: Vec<OsString>) {
+        let kind = Kind::Wait(self.start(what, name.clone(), args));
+        let reading = vec![Part::Row(working("reading"))];
+        self.panel = Some(Panel::new(kind, name, reading, keys(&[("esc", "closes")])));
     }
 
     /// The rows that are shown, which are those that `wtt go` would find.
@@ -711,19 +691,20 @@ impl Screen {
             KeyCode::Char('l') if self.idle() => self.ask_land(),
             KeyCode::Char('c') if self.idle() => {
                 READING.fetch_add(1, Ordering::Relaxed);
-                self.wait(What::Finished, "finished worktrees", &["clean".as_ref()]);
+                self.wait(What::Finished, "finished worktrees".into(), vec!["clean".into()]);
             }
             KeyCode::Char('u') if self.idle() => {
                 let text =
                     "Every repository is fetched and its main is fast-forwarded. Where that cannot be, main stays.";
                 let parts = vec![Part::Text(Ink::Text, text.into())];
-                self.ask(What::Update, "every main", &["update".as_ref()], "update main".into(), parts, "updates them");
+                let (name, args) = ("every main".into(), vec!["update".into()]);
+                self.ask(What::Update, name, args, "update main".into(), parts, "updates them");
             }
-            KeyCode::Char('t') => self.wait(What::Trash, "the trash", &["trash".as_ref()]),
+            KeyCode::Char('t') => self.wait(What::Trash, "the trash".into(), vec!["trash".into()]),
             KeyCode::Char('?') => self.panel = Some(help()),
             KeyCode::Char('d') => {
                 let Some((name, path)) = self.row().map(|r| (plain(&r.name), r.path.clone())) else { return };
-                self.wait(What::Diff, &name, &["diff".as_ref(), "--patch".as_ref(), path.as_os_str()]);
+                self.wait(What::Diff, name, vec!["diff".into(), "--patch".into(), path.into()]);
             }
             KeyCode::Char('q') if !control => self.end = Some((0, None)),
             _ => {}
@@ -740,14 +721,15 @@ impl Screen {
 
     fn panel_key(&mut self, key: KeyEvent) {
         let Some(panel) = &mut self.panel else { return };
-        if let Kind::Ask(what, name, args) = &panel.kind {
+        if let Kind::Ask(..) = panel.kind {
             let long = panel.laid.1.len() > self.page;
             let scrolls = matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::PageDown | KeyCode::PageUp);
             if !(long && scrolls) {
-                let yes = (key.code == KeyCode::Char('y')).then(|| (*what, name.clone(), args.clone()));
-                self.panel = None;
-                if let Some((what, name, args)) = yes.filter(|_| self.idle()) {
-                    self.change(what, name, &args);
+                if let Some(Kind::Ask(what, name, args)) = self.panel.take().map(|p| p.kind)
+                    && key.code == KeyCode::Char('y')
+                    && self.idle()
+                {
+                    self.change(what, name, args);
                 }
                 return;
             }
@@ -755,8 +737,8 @@ impl Screen {
         if let Kind::New(name) = &mut panel.kind {
             match key.code {
                 KeyCode::Enter if !name.is_empty() => {
-                    let name = name.clone();
-                    return self.ask_new(&name);
+                    let name = std::mem::take(name);
+                    return self.ask_new(name);
                 }
                 KeyCode::Esc => self.panel = None,
                 _ => {
@@ -772,7 +754,7 @@ impl Screen {
                 KeyCode::Up | KeyCode::Char('k') => *at = at.saturating_sub(1),
                 KeyCode::Enter => {
                     let one = all.swap_remove(*at);
-                    return self.ask_restore(&one);
+                    return self.ask_restore(one);
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
                 _ => {}
@@ -795,20 +777,20 @@ impl Screen {
     }
 
     /// The repository of the selected row. Without one it is that of the current folder, which the command knows.
-    fn ask_new(&mut self, name: &str) {
+    fn ask_new(&mut self, name: String) {
         let repo = self.row().map(|r| r.repo.clone());
+        let shown = plain(&name);
+        let start = format!("Main is brought up to date with origin first. The branch {shown} starts there.");
         let parts = vec![
             Part::Text(DIM, repo.as_ref().map_or("the repository of the current folder".into(), |r| short(r))),
-            Part::Text(
-                Ink::Text,
-                format!("Main is brought up to date with origin first. The branch {} starts there.", plain(name)),
-            ),
-            Part::Text(Ink::Text, format!("Its folder is .github/worktrees/{}", plain(name))),
+            Part::Text(Ink::Text, start),
+            Part::Text(Ink::Text, format!("Its folder is .github/worktrees/{shown}")),
         ];
-        let mut args = vec![OsStr::new("new")];
-        args.extend(repo.iter().flat_map(|r| [OsStr::new("--repo"), OsStr::new(r)]));
-        args.extend([OsStr::new("--"), OsStr::new(name)]);
-        self.ask(What::New, &plain(name), &args, format!("new worktree {}", plain(name)), parts, "makes it");
+        let mut args = vec!["new".into()];
+        args.extend(repo.into_iter().flat_map(|r| ["--repo".into(), r.into()]));
+        args.extend(["--".into(), name.into()]);
+        let title = format!("new worktree {shown}");
+        self.ask(What::New, shown, args, title, parts, "makes it");
     }
 
     /// Leaves for the selected worktree.

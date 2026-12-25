@@ -68,9 +68,10 @@ def world():
     return p, agent
 
 
-# What a person presses, and what is on the screen when the picture is taken.
+# What a person presses. A longer text is what the screen has to show before it goes on.
 SCENES = {
     "list": [],
+    "diff": [DOWN, "d", "pay with a card"],
 }
 
 
@@ -89,7 +90,7 @@ def main():
                     with Terminal(p, size=size, env=env, cwd=p / "shop") as t:
                         t.until(lambda: t.line("robot-arm", "busy") and t.line("on disk") and "reading" not in t.text())
                         for step in steps:
-                            t.until(step) if callable(step) else t.press(step)
+                            t.until(step) if len(step) > 3 else t.press(step)
                         end = time.time() + 0.4
                         while time.time() < end:
                             t.read(0.05)

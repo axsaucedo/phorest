@@ -316,6 +316,30 @@ pub fn middle(text: &str, room: usize) -> String {
     format!("{}…{tail}", start(text.chars(), room - room / 2))
 }
 
+/// Text in lines that fit. A word that is longer than a line goes on in the next one.
+pub fn wrapped(text: &str, room: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let last = lines.last_mut().unwrap();
+        if !last.is_empty() && width(last) + 1 + width(word) <= room {
+            *last += " ";
+            *last += word;
+            continue;
+        }
+        let mut rest = word;
+        while !rest.is_empty() {
+            let part = start(rest.chars(), room.max(2));
+            rest = &rest[part.len()..];
+            if lines.last().is_some_and(|l| !l.is_empty()) {
+                lines.push(part)
+            } else {
+                *lines.last_mut().unwrap() = part
+            }
+        }
+    }
+    lines
+}
+
 /// As many of the letters as fit.
 fn start(letters: impl Iterator<Item = char>, room: usize) -> String {
     let mut out = String::new();

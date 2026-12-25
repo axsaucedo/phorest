@@ -4,20 +4,22 @@
 use crate::facts::{self, Facts};
 use crate::git;
 use crate::look::{self, DIM, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
-use crate::{Failure, failed, human, notes, progress, short};
+use crate::{Failure, count, failed, human, notes, progress, short};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::ffi::{CStr, OsStr};
+use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use std::{env, panic, process, thread};
 
@@ -30,6 +32,9 @@ static READING: AtomicUsize = AtomicUsize::new(0);
 /// Held for reading by all that starts programs in worktrees, and for writing while somebody asks which programs are in
 /// them. Otherwise our own git would look like a program that is in the way.
 static GATE: RwLock<()> = RwLock::new(());
+/// The commands that run for the screen.
+static CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
 struct Row {
     repo: String,
     name: String,
@@ -46,6 +51,14 @@ enum News {
     Facts(usize, usize, Box<Facts>),
     Size(usize, usize, Option<u64>),
     Read(usize),
+    /// What a command answered. The number is that of the panel that waits for it.
+    Answer(usize, What, String, Value),
+}
+
+/// The commands that the screen starts.
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Diff,
 }
 
 /// What stands over the list.
@@ -62,12 +75,16 @@ struct Panel {
 
 enum Kind {
     Text,
+    /// The answer with this number comes here.
+    Wait(usize),
 }
 
 /// A piece of a panel, before it is known how wide that is.
 enum Part {
     Title(String),
     Row(Vec<Span>),
+    /// Words that go on in the next line.
+    Text(Ink, String),
     /// Rows of cells, which columns stand on the right, and which give way.
     Table(Vec<Vec<Vec<Span>>>, &'static [usize], &'static [usize]),
 }
@@ -83,6 +100,7 @@ impl Panel {
             let one = |part: &Part| match part {
                 Part::Title(t) => vec![Line::Title(look::middle(t, room - 2))],
                 Part::Row(r) => vec![Line::Row(look::fit(r.clone(), room))],
+                Part::Text(ink, t) => look::wrapped(t, room).into_iter().map(|l| Line::Row(span(*ink, l))).collect(),
                 Part::Table(rows, right, give) => {
                     look::table(rows.clone(), right, give, Some(room)).into_iter().map(Line::Row).collect()
                 }
@@ -143,6 +161,8 @@ struct Screen {
     typing: bool,
     message: Vec<Span>,
     panel: Option<Panel>,
+    /// How many commands were started.
+    asked: usize,
     /// How the program ends: its exit code, and the path to print.
     end: Option<(i32, Option<PathBuf>)>,
     /// The first line of the list that is drawn.
@@ -179,6 +199,7 @@ pub fn open() -> Result<(), Failure> {
         typing: false,
         message: Vec::new(),
         panel: None,
+        asked: 0,
         end: None,
         top: 0,
         page: 0,
@@ -193,6 +214,7 @@ pub fn open() -> Result<(), Failure> {
     give_back();
     // Whoever still reads for the list stops soon. Nobody waits long for that.
     READING.fetch_add(1, Ordering::Relaxed);
+    CHILDREN.lock().iter().flat_map(|c| c.iter()).for_each(|c| _ = unsafe { libc::kill(*c as i32, libc::SIGTERM) });
     for _ in 0..10 {
         if GATE.try_write().is_ok() {
             break;
@@ -276,6 +298,30 @@ fn read(reading: usize, tell: Sender<News>) {
         }
     });
     let _ = tell.send(News::Read(reading));
+}
+
+/// Runs this program with --json and gives its answer. The current folder is that of the screen.
+fn command(args: &[OsString]) -> Value {
+    let run = || {
+        let mut c = Command::new(env::current_exe().ok()?);
+        c.arg("--json").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let child = c.spawn().ok()?;
+        let id = child.id();
+        CHILDREN.lock().ok()?.push(id);
+        let out = child.wait_with_output().ok();
+        CHILDREN.lock().ok()?.retain(|c| *c != id);
+        serde_json::from_slice(&out?.stdout).ok()
+    };
+    run().unwrap_or_else(|| json!({ "error": "wtt itself did not answer" }))
+}
+
+/// A text of the answer, made fit for the screen.
+fn text(v: &Value) -> String {
+    plain(v.as_str().unwrap_or_default())
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
 }
 
 /// Keys and what they do, for the foot of a panel or of the screen.
@@ -365,8 +411,37 @@ impl Screen {
                 // Nothing here is known to panic, and the check of what the terminal is like after one needs one.
                 assert!(env::var_os("WTT_PANIC").is_none(), "WTT_PANIC is set");
             }
+            News::Answer(number, what, name, answer) => {
+                if matches!(self.panel, Some(Panel { kind: Kind::Wait(n), .. }) if n == number) {
+                    self.panel = Some(match answer["error"].as_str() {
+                        Some(e) => no(&name, e),
+                        None => shown(what, &name, &answer),
+                    });
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Starts a command. Its answer comes as news, and to the panel with the number that this gives back.
+    fn start(&mut self, what: What, name: &str, args: &[&OsStr]) -> usize {
+        self.asked += 1;
+        let (number, tell, name) = (self.asked, self.tell.clone(), name.to_string());
+        let args: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
+        thread::spawn(move || {
+            let gate = GATE.read();
+            let answer = command(&args);
+            drop(gate);
+            let _ = tell.send(News::Answer(number, what, name, answer));
+        });
+        number
+    }
+
+    /// Opens a panel that waits for the answer of a command.
+    fn wait(&mut self, what: What, name: &str, args: &[&OsStr]) {
+        let kind = Kind::Wait(self.start(what, name, args));
+        let reading = look::mark("working").into_iter().chain([(DIM, " reading".into())]).collect();
+        self.panel = Some(Panel::new(kind, name.into(), vec![Part::Row(reading)], keys(&[("esc", "closes")])));
     }
 
     /// The rows that are shown, which are those that `wtt go` would find.
@@ -429,6 +504,11 @@ impl Screen {
             }
             KeyCode::Char('/') => self.typing = true,
             KeyCode::Char('?') => self.panel = Some(help()),
+            KeyCode::Char('d') => {
+                let Some((name, path)) = self.row().map(|r| (plain(&r.name), r.path.clone())) else { return };
+                self.wait(What::Diff, &name, &["diff".as_ref(), "--patch".as_ref(), path.as_os_str()]);
+            }
+            KeyCode::Char('q') if !control => self.end = Some((0, None)),
             _ => {}
         }
     }
@@ -459,7 +539,8 @@ impl Screen {
     /// Something on the screen turns, because it works.
     fn turns(&self) -> bool {
         let mut programs = self.rows.iter().filter_map(|r| r.facts.as_ref()?.busy.as_ref()).flatten();
-        self.reading || programs.any(|p| p.state.as_deref() == Some("working"))
+        let waits = matches!(self.panel, Some(Panel { kind: Kind::Wait(_), .. }));
+        self.reading || waits || programs.any(|p| p.state.as_deref() == Some("working"))
     }
 
     fn turned(&self, spans: Vec<Span>) -> Vec<Span> {
@@ -649,10 +730,11 @@ impl Screen {
     }
 }
 
-const KEYS: [(&str, &str); 6] = [
+const KEYS: [(&str, &str); 7] = [
     ("j k", "or the arrows, move"),
     ("enter", "leaves and goes to the worktree"),
     ("/", "filters by a part of REPO/NAME or branch"),
+    ("d", "shows what it changed since it left main"),
     ("?", "shows the keys"),
     ("esc", "closes a panel, clears the filter, or leaves"),
     ("q", "leaves"),
@@ -662,6 +744,58 @@ fn help() -> Panel {
     let row = |(key, what): &(&str, &str)| vec![span(Ink::Glow, *key), span(Ink::Text, *what)];
     let parts = vec![Part::Table(KEYS.iter().map(row).collect(), &[], &[1])];
     Panel::new(Kind::Text, "keys".into(), parts, keys(&[("esc", "closes")]))
+}
+
+/// Says why something is not done.
+fn no(name: &str, why: &str) -> Panel {
+    let parts = vec![Part::Row(span(RED, "✕ not done")), Part::Text(Ink::Text, plain(why))];
+    Panel::new(Kind::Text, name.into(), parts, keys(&[("esc", "closes")]))
+}
+
+/// The panel with the answer of a command that only reads.
+fn shown(what: What, name: &str, answer: &Value) -> Panel {
+    match what {
+        What::Diff => diff(name, answer),
+    }
+}
+
+/// What a worktree has changed: its commits, its files and the text. Added is plain and deleted is dim, since green and red
+/// mean finished and error.
+fn diff(name: &str, answer: &Value) -> Panel {
+    let (commits, files) = (list(&answer["commits"]), list(&answer["files"]));
+    let commit = |c: &Value| vec![span(DIM, &text(&c["commit"])[..10]), span(Ink::Text, text(&c["subject"]))];
+    let mut parts = vec![Part::Table(commits.iter().map(commit).collect(), &[], &[1])];
+    let number = |sign, n: &Value| n.as_u64().map_or(String::new(), |n| format!("{sign}{n}"));
+    let file = |f: &Value| {
+        let numbers = [span(Ink::Text, number('+', &f["added"])), span(DIM, number('-', &f["deleted"]))];
+        let [added, deleted] = numbers;
+        vec![span(DIM, text(&f["status"])), added, deleted, span(Ink::Glow, text(&f["path"]))]
+    };
+    let sum = |key: &str| files.iter().filter_map(|f| f[key].as_u64()).sum::<u64>();
+    parts.push(Part::Title(format!("{} +{} -{}", count(files.len(), "file"), sum("added"), sum("deleted"))));
+    parts.push(Part::Table(files.iter().map(file).collect(), &[1, 2], &[3]));
+    let mut head = false;
+    for line in answer["patch"].as_str().unwrap_or_default().lines() {
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            head = true;
+            parts.push(Part::Title(plain(names.rsplit_once(" b/").map_or(names, |n| n.1))));
+            continue;
+        }
+        let ink = match line.as_bytes().first() {
+            _ if head && ["+++ ", "--- ", "index "].iter().any(|s| line.starts_with(s)) => continue,
+            Some(b'@') => {
+                head = false;
+                Ink::Glow
+            }
+            Some(b'+' | b' ') => Ink::Text,
+            _ => DIM,
+        };
+        // Of two pieces, so that it loses its end and not its middle where it is cut.
+        parts.push(Part::Row(vec![(ink, plain(&line.replace('\t', "    "))), (ink, String::new())]));
+    }
+    let base = text(&answer["base"]);
+    let title = format!("{name}: {} since {}", count(commits.len(), "commit"), &base[..base.len().min(10)]);
+    Panel::new(Kind::Text, title, parts, keys(&[("j/k", "scrolls"), ("esc", "closes")]))
 }
 
 /// Changes a line of text as this key says.

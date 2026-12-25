@@ -385,7 +385,7 @@ fn keys(all: &[(&str, &str)]) -> Vec<Span> {
 
 /// The foot of a question. Only the key that changes something has light.
 fn question(yes: &str) -> Vec<Span> {
-    keys(&[("y", yes)]).into_iter().chain([(DIM, "  any other key does nothing".into())]).collect()
+    keys(&[("y", yes)]).into_iter().chain([(DIM, "  other keys do nothing".into())]).collect()
 }
 
 impl Screen {

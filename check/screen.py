@@ -449,3 +449,42 @@ def screen_leaves_busy():
         else:
             assert w.exists() and has_branch(r, "w")
             same(subprocess.run(["/usr/bin/pgrep", "-f", f"json remove {w}"], capture_output=True).stdout, b"", "nothing runs on")
+
+
+@check("live", "t lists what git holds in the trash, Enter and y bring the chosen one back, and what is in the way is said")
+def screen_trash():
+    p = place("screen_trash")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n, "-b", f"feat/{n}") for n in ("one", "two")}
+    with Terminal(p) as t:
+        t.until(lambda: t.line("one") and t.line("two"))
+        t.press("t"), t.until("the trash is empty")
+        t.press(ESCAPE), t.gone("the trash is empty")
+        for w in ws.values():
+            lib.answer(p, "remove", w)
+        t.press("t")
+        t.until(lambda: t.line("one", "feat/one", "now") and t.line("two", "feat/two", "now"))
+        size = subprocess.check_output(["/usr/bin/du", "-sk", r / ".git/worktree-trash" / trash(p)[0]["id"]]).split()[0].decode()
+        assert t.line("one", f"{size}K"), t.text()
+        two = lambda: next(l for l in t.screen.display if "feat/two" in l and "now" in l)
+        BAR in two() or t.press("j")
+        t.until(lambda: BAR in two())
+        write(ws["two"] / "mine")
+        t.press(ENTER), t.until("restore two"), t.press("y")
+        t.until("is not restored")
+        assert (ws["two"] / "mine").exists() and len(trash(p)) == 2
+        (ws["two"] / "mine").unlink(), ws["two"].rmdir()
+        t.press(ESCAPE), t.gone("is not restored")
+
+        t.press("t"), t.until(lambda: t.line("feat/two", "now"))
+        BAR in two() or t.press("j")
+        t.until(lambda: BAR in two())
+        t.press(ENTER), t.until("restore two"), t.press("n"), t.gone("restore two")
+        assert not ws["two"].exists()
+        t.press("t"), t.until(lambda: t.line("feat/two", "now"))
+        BAR in two() or t.press("j")
+        t.until(lambda: BAR in two())
+        t.press(ENTER), t.until("restore two"), t.press("y")
+        t.until(lambda: "feat/two" in t.selected() and "new" in t.selected())
+        same(git(ws["two"], "status", "--porcelain", "--branch"), "## feat/two")
+        same([x["path"] for x in trash(p)], [str(ws["one"])])

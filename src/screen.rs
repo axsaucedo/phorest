@@ -170,7 +170,7 @@ impl<const N: usize> Moving<N> {
 
     fn go(&mut self, to: [f64; N]) {
         if to != self.to {
-            *self = Moving { from: self.now(), to, since: Instant::now() };
+            *self = Moving { from: self.now(false), to, since: Instant::now() };
         }
     }
 
@@ -179,8 +179,9 @@ impl<const N: usize> Moving<N> {
         self.from != self.to
     }
 
-    fn now(&mut self) -> [f64; N] {
-        if self.since.elapsed() >= look::MOVE {
+    /// `still` is for a screen where nothing moves.
+    fn now(&mut self, still: bool) -> [f64; N] {
+        if still || self.since.elapsed() >= look::MOVE {
             self.from = self.to;
         }
         let part = look::ease(self.since.elapsed().as_secs_f64() / look::MOVE.as_secs_f64());
@@ -813,7 +814,7 @@ impl Screen {
 
     fn moves(&self) -> bool {
         let bars = self.bar.moves() || self.panel.as_ref().is_some_and(|p| p.bar.moves());
-        !self.plain && (bars || self.counts.moves() || self.frame.moves())
+        bars || self.counts.moves() || self.frame.moves()
     }
 
     /// Something on the screen turns, because it works.
@@ -856,7 +857,7 @@ impl Screen {
         let finished = self.rows.iter().filter(|r| r.facts.as_ref().is_some_and(|f| f.finished)).count();
         let bytes: u64 = self.rows.iter().filter_map(|r| r.size.flatten()).sum();
         self.counts.go([self.rows.len() as f64, finished as f64, bytes as f64]);
-        let [all, finished, bytes] = if self.plain { self.counts.to } else { self.counts.now() };
+        let [all, finished, bytes] = self.counts.now(self.plain);
         let some = (shown.len() < self.rows.len()).then(|| (Ink::Glow, shown.len().to_string()));
         let mut right: Vec<Span> = some.into_iter().flat_map(|n| [n, (DIM, " of ".into())]).collect();
         right.extend([
@@ -903,7 +904,7 @@ impl Screen {
             } else {
                 self.bar.go(to)
             }
-            c.light(if self.plain { self.bar.to } else { self.bar.now() }[0], (0, w), 1, body);
+            c.light(self.bar.now(self.plain)[0], (0, w), 1, body);
         }
         if let (1.., Some(row)) = (detail, self.row()) {
             let blockers = row.facts.as_ref().map(|f| names(list(&json!(f.blockers)))).unwrap_or_default();
@@ -983,7 +984,7 @@ impl Screen {
             self.frame = Moving::at([to[0] + to[2] * 0.2, to[1] + to[3] * 0.3, to[2] * 0.6, to[3] * 0.4]);
         }
         self.frame.go(to);
-        let [x, y, w, h] = if self.plain { to } else { self.frame.now() }.map(|n| n.round() as usize);
+        let [x, y, w, h] = self.frame.now(self.plain).map(|n| n.round() as usize);
         let (w, h) = (w.max(6), h.max(2 + 2 * air));
 
         c.fade();
@@ -1012,7 +1013,7 @@ impl Screen {
         }
         if let Some(at) = selected {
             panel.bar.go([(at - panel.top) as f64]);
-            c.light(if self.plain { panel.bar.to } else { panel.bar.now() }[0], (x, w), first, body);
+            c.light(panel.bar.now(self.plain)[0], (x, w), first, body);
         }
         if long && lines > body {
             c.thumb(x + w - 1, first, body, panel.top, lines);

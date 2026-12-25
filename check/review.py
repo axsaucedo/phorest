@@ -152,3 +152,16 @@ def branch_held():
     git(r, "worktree", "add", "-q", "-b", "w", p / "agent", c)
     wtt(p, "restore", t["id"])
     same(git(r, "worktree", "list", "--porcelain").count("branch refs/heads/w"), 1, "worktrees on the branch")
+
+
+@check("live", "a restore leaves a branch alone whose name differs only in case")
+def branch_in_other_case():
+    p = place("branch_in_other_case")
+    r = repo(p / "r")
+    commit(worktree(r, "one", "-b", "feat/x"), "mine")
+    t = answer(p, "remove", "one", "--force")["removed"]
+    w = worktree(r, "two", "-b", "Feat/x")
+    c = commit(w, "of the agent")
+    git(r, "pack-refs", "--all")
+    wtt(p, "restore", t["id"])
+    same(git(w, "rev-parse", "HEAD"), c)

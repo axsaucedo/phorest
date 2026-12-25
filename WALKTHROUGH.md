@@ -215,6 +215,8 @@ kill $!
 
 ### 12. Remove, look into the trash, and get it back
 
+This prints more than 30 lines, so scroll up for the first ones.
+
 ```sh
 source docs/walkthrough/demo.zsh
 wtt remove payment
@@ -312,10 +314,10 @@ rm -rf tmp/demo
 
 ## Try it on your own things
 
-It has never been run on your real repositories. Begin with what only reads. The first line ends the demo in this shell, if it is still set:
+It has never been run on your real repositories. Begin with what only reads. The first line leaves the demo, if this shell is still in it:
 
 ```sh
-unset WTT_ROOT
+unset WTT_ROOT; cd /
 target/release/wtt list
 target/release/wtt clean
 ```

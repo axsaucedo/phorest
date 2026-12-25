@@ -229,7 +229,6 @@ struct Screen {
     /// Worktrees, finished ones, and bytes.
     counts: Moving<3>,
     start: Instant,
-    ph: bool,
     /// Without colour, and then nothing moves either.
     plain: bool,
 }
@@ -265,8 +264,7 @@ pub fn open() -> Result<(), Failure> {
         frame: Moving::at([0.0; 4]),
         counts: Moving::at([0.0; 3]),
         start: Instant::now(),
-        ph: look::in_ph(),
-        plain: env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+        plain: look::no_color(),
     };
     let (code, path) = screen.run(terminal, &news);
     give_back();
@@ -403,7 +401,7 @@ fn question(yes: &str) -> Vec<Span> {
 impl Screen {
     fn run(mut self, mut terminal: &File, news: &Receiver<News>) -> (i32, Option<PathBuf>) {
         self.read();
-        let (mut shown, mut stale) = (Canvas::new(0, 0, false), true);
+        let (mut shown, mut stale) = (Canvas::new(0, 0), true);
         loop {
             while let Ok(n) = news.try_recv() {
                 self.hear(n);
@@ -822,7 +820,7 @@ impl Screen {
     }
 
     fn draw(&mut self, w: usize, h: usize) -> Canvas {
-        let mut c = Canvas::new(w, h, self.ph);
+        let mut c = Canvas::new(w, h);
         if w < 8 || h < 3 {
             // Nothing is drawn, so nothing is on its way either.
             (self.bar.from, self.counts.from, self.frame.from) = (self.bar.to, self.counts.to, self.frame.to);

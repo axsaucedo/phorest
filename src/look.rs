@@ -82,7 +82,7 @@ pub enum To {
 impl To {
     pub fn styled(self) -> bool {
         let terminal = if self == To::Out { stdout().is_terminal() } else { stderr().is_terminal() };
-        terminal && !PLAIN.load(Ordering::Relaxed) && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        terminal && !PLAIN.load(Ordering::Relaxed) && !no_color()
     }
 
     fn print(self, text: &str) {
@@ -106,8 +106,13 @@ pub fn size(fd: i32) -> Option<(usize, usize)> {
     ok.then_some((size.ws_col as usize, size.ws_row as usize))
 }
 
+/// Set and not empty.
+pub fn no_color() -> bool {
+    env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+}
+
 /// In a pane of ph.
-pub fn in_ph() -> bool {
+fn in_ph() -> bool {
     env::var_os("PH_PANE").is_some()
 }
 
@@ -142,7 +147,7 @@ pub fn panel(to: To, lines: Vec<Line>, foot: Vec<Span>) {
     });
     let wide = widths.max().unwrap_or(0).max(width(&flat(&foot)) + 2);
     let w = wide + 4;
-    let mut c = Canvas::new(w, lines.len() + 1, in_ph());
+    let mut c = Canvas::new(w, lines.len() + 1);
     for (y, l) in lines.iter().enumerate() {
         match l {
             Line::Title(t) => {
@@ -162,7 +167,7 @@ pub fn line(to: To, spans: &[Span]) {
     if !to.styled() {
         return to.print(&format!("{}\n", flat(spans)));
     }
-    let mut c = Canvas::new(width(&flat(spans)), 1, in_ph());
+    let mut c = Canvas::new(width(&flat(spans)), 1);
     c.spans(0, 0, spans);
     to.print(&c.printed());
 }
@@ -189,9 +194,9 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, ph: bool) -> Canvas {
+    pub fn new(w: usize, h: usize) -> Canvas {
         let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
-        Canvas { w, h, ph, end: w, cells: vec![blank; w * h], cursor: None }
+        Canvas { w, h, ph: in_ph(), end: w, cells: vec![blank; w * h], cursor: None }
     }
 
     /// Writes text from this place on, as far as the line goes, and gives the place after it.

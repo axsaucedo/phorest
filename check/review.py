@@ -85,3 +85,15 @@ def moved_repository():
     t = answer(p, "remove", "w", "--force")["removed"]
     r.rename(p / "new")
     same(git(restored(p, p / "new", t["id"]), "branch", "--show-current"), "w")
+
+
+@check("live", "a worktree with relative paths comes back whole after its repository was moved")
+def moved_repository_relative():
+    p = place("moved_repository_relative")
+    r = repo(p / "r")
+    git(r, "config", "worktree.useRelativePaths", "true")
+    w = worktree(r, "w")
+    git(w, "checkout", "-q", "--detach"), commit(w, "mine")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    r.rename(p / "new")
+    restored(p, p / "new", t["id"])

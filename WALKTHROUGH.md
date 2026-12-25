@@ -86,3 +86,37 @@ git branch --show-current
 
 - **Right:** it says `feat/payment`.
 - **Broken:** a path is printed and the folder has not changed. Then `eval "$(wtt shell)"` from the set up is missing in this shell.
+
+### 5. See what a worktree changed
+
+Run `wtt` again, move to `payment` and press `d`. Escape closes the panel.
+
+![A panel with two commits, three files and their changes](docs/walkthrough/05-diff.svg)
+*`d` on `payment`, in a terminal of 110 by 30.*
+
+- **Right:** two commits and three files: one committed, one edited, one that git does not track yet. The list behind it says `busy`, because your own shell is in there now.
+- **Broken:** `notes.md` is missing. It is untracked, and a plain `git diff` would not show it.
+
+### 6. Be stopped from losing work
+
+With `payment` selected, press `x`, then `y`. Then Escape and `q`.
+
+![A panel that says payment stays where it is, and names the files, the commits and the programs in the way](docs/walkthrough/06-refused.svg)
+*`x` and `y` on `payment`, in a terminal of 110 by 30.*
+
+- **Right:** nothing is removed. It names the edit, the untracked file, the ignored `.env`, both commits, and your shell.
+- **Broken:** the worktree is gone, or one of these is not named. This is the promise of the tool, so it matters more than any other step.
+
+### 7. The same list as text
+
+
+
+```sh
+wtt list --size
+```
+
+![The list of worktrees as a table in a frame, with sizes](docs/walkthrough/07-list.svg)
+*`wtt list --size`, in a terminal of 110 by 30.*
+
+- **Right:** the same rows as on the screen. `robot-arm` takes 38M, as `du -sh` says too.
+- **Broken:** it differs from the screen.

@@ -97,3 +97,18 @@ def moved_repository_relative():
     t = answer(p, "remove", "w", "--force")["removed"]
     r.rename(p / "new")
     restored(p, p / "new", t["id"])
+
+
+@check("live", "in a repository with reftable a worktree comes back on its branch, with the reflog of that branch")
+def reftable():
+    p = place("reftable")
+    r = p / "r"
+    r.mkdir()
+    git(r, "init", "-q", "--ref-format=reftable"), commit(r, "a.txt")
+    w = worktree(r, "w", at=p / "w")
+    commit(w, "mine")
+    refs, log = git(w, "for-each-ref"), git(r, "reflog", "show", "--format=%H %gs", "w")
+    t = answer(p, "remove", "w", "--force")["removed"]
+    same(answer(p, "restore", t["id"]), {"path": str(w), "branch": "w"})
+    same((git(w, "branch", "--show-current"), git(w, "for-each-ref")), ("w", refs))
+    same(git(r, "reflog", "show", "--format=%H %gs", "w"), log)

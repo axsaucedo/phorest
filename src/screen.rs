@@ -486,9 +486,7 @@ impl Screen {
                 }
             }
             News::Size(reading, i, size) if reading == wanted => self.rows[i].size = Some(size),
-            News::Read(reading) if reading == wanted => {
-                self.reading = false;
-            }
+            News::Read(reading) if reading == wanted => self.reading = false,
             News::Answer(_, what, name, answer) if !what.only_reads() => {
                 self.doing = None;
                 self.done(what, &name, &answer);
@@ -501,7 +499,9 @@ impl Screen {
                 if matches!(self.panel, Some(Panel { kind: Kind::Wait(n), .. }) if n == number) {
                     self.panel = Some(match answer["error"].as_str() {
                         Some(e) => no(&name, e),
-                        None => shown(what, &name, &answer),
+                        None if what == What::Finished => finished(&read_as(&answer)),
+                        None if what == What::Trash => in_trash(read_as(&answer["trash"])),
+                        None => diff(&name, &read_as(&answer)),
                     });
                 }
             }
@@ -1123,15 +1123,6 @@ fn in_the_way<'a>(blockers: impl IntoIterator<Item = &'a Blocker>) -> Vec<Part> 
 fn no(name: &str, why: &str) -> Panel {
     let parts = vec![Part::Row(span(RED, "✕ not done")), Part::Text(Ink::Text, plain(why))];
     Panel::text(name.into(), parts)
-}
-
-/// The panel with the answer of a command that only reads.
-fn shown(what: What, name: &str, answer: &Value) -> Panel {
-    match what {
-        What::Finished => finished(&read_as(answer)),
-        What::Trash => in_trash(read_as(&answer["trash"])),
-        _ => diff(name, &read_as(answer)),
-    }
 }
 
 /// Asks for the name of a new worktree.

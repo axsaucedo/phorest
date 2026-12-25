@@ -393,10 +393,9 @@ pub fn middle(text: &str, room: usize) -> String {
 
 /// Text in lines that fit. A word that is longer than a line goes on in the next one.
 pub fn wrapped(text: &str, room: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
+    let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
-        let last = lines.last_mut().unwrap();
-        if !last.is_empty() && width(last) + 1 + width(word) <= room {
+        if let Some(last) = lines.last_mut().filter(|l| width(l) + 1 + width(word) <= room) {
             *last += " ";
             *last += word;
             continue;
@@ -405,11 +404,7 @@ pub fn wrapped(text: &str, room: usize) -> Vec<String> {
         while !rest.is_empty() {
             let part = start(rest.chars(), room.max(2));
             rest = &rest[part.len()..];
-            if lines.last().is_some_and(|l| !l.is_empty()) {
-                lines.push(part)
-            } else {
-                *lines.last_mut().unwrap() = part
-            }
+            lines.push(part);
         }
     }
     lines

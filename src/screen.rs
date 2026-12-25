@@ -1226,14 +1226,13 @@ fn diff(name: &str, all: &Changes) -> Panel {
 
 /// Changes a line of text as this key says.
 fn typed(text: &mut String, key: KeyEvent) {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            text.truncate(text.trim_end().rfind(' ').map_or(0, |i| i + 1));
-        }
-        KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => _ = text.pop(),
+        KeyCode::Char('u') if control => text.clear(),
+        KeyCode::Char('w') if control => text.truncate(text.trim_end().rfind(' ').map_or(0, |i| i + 1)),
+        KeyCode::Char('h') if control => _ = text.pop(),
         KeyCode::Backspace => _ = text.pop(),
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+        KeyCode::Char(c) if !control => text.push(c),
         _ => {}
     }
 }

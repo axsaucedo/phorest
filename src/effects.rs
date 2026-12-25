@@ -250,6 +250,20 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
     if in_bin && to.symlink_metadata().is_ok() {
         return Err(format!("something is at {} now. Move that away, then run this again", to.display()));
     }
+    // The folder that is there of those above it. Asked before a branch or a file changes.
+    let above = to.ancestors().skip(1).find(|p| p.symlink_metadata().is_ok()).filter(|_| in_bin);
+    if let Some(above) = above {
+        let open = CString::new(above.as_os_str().as_bytes())
+            .is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK | libc::X_OK) == 0 });
+        let disk = |p: &Path| fs::metadata(p).ok().map(|m| m.dev());
+        if !above.is_dir() || !open || disk(above) != disk(&repo.bin()) {
+            let at = above.display();
+            return Err(format!(
+                "{at} has to be a folder that can be written to, on the disk of the trash. Set that right, then run \
+                 this again"
+            ));
+        }
+    }
     let refs = &repo.refs().branches;
     let on = on_branch(admin);
     let on_it = on.is_some() && on == note.branch;

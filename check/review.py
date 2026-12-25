@@ -301,3 +301,21 @@ def status_fails():
     git(r, "config", "filter.lock.clean", "false"), git(r, "config", "filter.lock.required", "true")
     write(w / "c.bin", "y\n")  # of the same size, or git does not ask the filter
     assert "clean filter 'lock' failed" in answer(p, "remove", "w", code=1)["error"]
+
+
+@check("live", "a restore whose parent folder is no folder now changes nothing, and works once that is set right")
+def parent_is_a_file():
+    p = place("parent_is_a_file")
+    r = repo(p / "r")
+    w = worktree(r, "w", at=p / "own/deep/w")
+    commit(w, "mine")
+    t = answer(p, "remove", w, "--force")["removed"]
+    (p / "own/deep").rmdir(), (p / "own").rmdir(), write(p / "own")
+    before = files(r)
+    assert str(p / "own") in answer(p, "restore", t["id"], code=1)["error"]
+    same(files(r), before)
+    (p / "own").unlink(), (p / "own").mkdir(0o555)
+    assert str(p / "own") in answer(p, "restore", t["id"], code=1)["error"]
+    same(files(r), before)
+    (p / "own").chmod(0o755)
+    same(answer(p, "restore", t["id"])["path"], str(w))

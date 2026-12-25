@@ -388,6 +388,11 @@ fn keys(all: &[(&str, &str)]) -> Vec<Span> {
     all.iter().enumerate().flat_map(one).collect()
 }
 
+/// What goes on, behind the mark that turns.
+fn working(what: &str) -> Vec<Span> {
+    look::mark("working").into_iter().chain([(DIM, format!(" {what}"))]).collect()
+}
+
 /// The foot of a question. Only the key that changes something has light.
 fn question(yes: &str) -> Vec<Span> {
     keys(&[("y", yes)]).into_iter().chain([(DIM, "  other keys do nothing".into())]).collect()
@@ -634,8 +639,8 @@ impl Screen {
     /// Opens a panel that waits for the answer of a command.
     fn wait(&mut self, what: What, name: &str, args: &[&OsStr]) {
         let kind = Kind::Wait(self.start(what, name, args));
-        let reading = look::mark("working").into_iter().chain([(DIM, " reading".into())]).collect();
-        self.panel = Some(Panel::new(kind, name.into(), vec![Part::Row(reading)], keys(&[("esc", "closes")])));
+        self.panel =
+            Some(Panel::new(kind, name.into(), vec![Part::Row(working("reading"))], keys(&[("esc", "closes")])));
     }
 
     /// The rows that are shown, which are those that `wtt go` would find.
@@ -916,19 +921,15 @@ impl Screen {
                 c.spans(2, y, &look::fit(line, w - 4));
             }
         }
-        let right = if let Some((what, name)) = &self.doing {
-            let mut right = self.turned(look::mark("working").into_iter().collect());
-            right.push((DIM, format!(" {} {name}", what.doing())));
-            right
-        } else if self.reading {
-            let (known, all) = (self.known, self.rows.len());
-            let mut right = self.turned(look::mark("working").into_iter().collect());
-            let what = if known < all { format!(" reading {known} of {all}") } else { " reading sizes".into() };
-            right.push((DIM, what));
-            right
-        } else {
-            Vec::new()
+        let right = match &self.doing {
+            Some((what, name)) => working(&format!("{} {name}", what.doing())),
+            None if self.reading && self.known < self.rows.len() => {
+                working(&format!("reading {} of {}", self.known, self.rows.len()))
+            }
+            None if self.reading => working("reading sizes"),
+            None => Vec::new(),
         };
+        let right = self.turned(right);
         let left = if self.message.is_empty() {
             self.foot(w.saturating_sub(6 + width(&flat(&right))))
         } else {

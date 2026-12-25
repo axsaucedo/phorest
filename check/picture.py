@@ -16,11 +16,13 @@ from screen import DOWN, ENTER, ESCAPE, Terminal, squashed
 
 W, H = 9, 18  # one cell in pixels
 OUT = lib.ROOT / "tmp/pictures"
+# What other programs name instead of an exact colour, git for example. pyte calls yellow brown.
+NAMED = dict(black="#5c5c66", red="#e05561", green="#3fb950", brown="#d4a72c", blue="#5c9dff", magenta="#c77dff", cyan="#39c5cf", white="#e5e5e5")
 
 
 def svg(screen):
     """The cells as rectangles and letters. Each letter gets its own place, so no font can move the columns."""
-    colour = lambda c, plain: plain if c == "default" else f"#{c}"
+    colour = lambda c, plain: plain if c == "default" else NAMED.get(c.removeprefix("bright")) or f"#{c}"
     ground, letters = [], []
     for y in range(screen.lines):
         for x in range(screen.columns):

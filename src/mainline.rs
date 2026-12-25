@@ -163,21 +163,22 @@ fn reason(said: &str) -> String {
 /// Asks origin for its branches. None if that went well.
 fn fetch(repo: &Repo) -> Option<Answer> {
     catch_signals();
-    line(&mut git(&repo.dir, &["remote", "get-url", "origin"])).map_or(Some((Outcome::NoRemote, None)), |_| {
-        // A mirror takes the branches of origin in the place of the local ones, and commits would be lost.
-        let into = read(&mut git(&repo.dir, &["config", "--get-all", "remote.origin.fetch"])).unwrap_or_default();
-        let into = text(&into);
-        let into: Vec<&str> = into.lines().filter_map(|l| l.split_once(':')).map(|(_, to)| to).collect();
-        if into.is_empty() || into.iter().any(|to| to.starts_with("refs/heads/") || *to == "refs/*") {
-            let why = "remote.origin.fetch does not keep the branches of origin apart from the local ones";
-            return Some((Outcome::Blocked, Some(why.into())));
-        }
-        let mut c = effect(&repo.dir, &[&FETCH[..], &["--no-recurse-submodules", "origin"]].concat());
-        let failed = run(&mut c, Some(FETCH_LIMIT)).err()?;
-        // Whoever stops the program does not want it to go on with the last known state.
-        let result = if STOPPED.load(Ordering::Relaxed) { Outcome::Blocked } else { Outcome::Unreachable };
-        Some((result, Some(failed)))
-    })
+    if line(&mut git(&repo.dir, &["remote", "get-url", "origin"])).is_none() {
+        return Some((Outcome::NoRemote, None));
+    }
+    // A mirror takes the branches of origin in the place of the local ones, and commits would be lost.
+    let into = read(&mut git(&repo.dir, &["config", "--get-all", "remote.origin.fetch"])).unwrap_or_default();
+    let into = text(&into);
+    let into: Vec<&str> = into.lines().filter_map(|l| l.split_once(':')).map(|(_, to)| to).collect();
+    if into.is_empty() || into.iter().any(|to| to.starts_with("refs/heads/") || *to == "refs/*") {
+        let why = "remote.origin.fetch does not keep the branches of origin apart from the local ones";
+        return Some((Outcome::Blocked, Some(why.into())));
+    }
+    let mut c = effect(&repo.dir, &[&FETCH[..], &["--no-recurse-submodules", "origin"]].concat());
+    let failed = run(&mut c, Some(FETCH_LIMIT)).err()?;
+    // Whoever stops the program does not want it to go on with the last known state.
+    let result = if STOPPED.load(Ordering::Relaxed) { Outcome::Blocked } else { Outcome::Unreachable };
+    Some((result, Some(failed)))
 }
 
 /// Moves main to the last known main of origin and puts that together with how the fetch went. The repository is read
@@ -215,11 +216,6 @@ fn advance(common: &Path, repo: String, fetched: Option<Answer>) -> Update {
         }
     };
     answer(main, both)
-}
-
-/// Brings the local main up to date with origin.
-pub fn bring_up_to_date(repo: &Repo) -> Update {
-    advance(&repo.common, repo.path.to_string_lossy().into_owned(), fetch(repo))
 }
 
 /// Fast-forwards the local main to this commit, together with the checkout it is in. If anything is in the way, neither a
@@ -285,7 +281,9 @@ pub fn row(u: &Update) -> Vec<Vec<Span>> {
 }
 
 pub fn update(args: &Args) -> Result<(), Failure> {
-    let all = git::parallel(&repos(args.repo.as_ref(), true)?, bring_up_to_date);
+    let all = git::parallel(&repos(args.repo.as_ref(), true)?, |r| {
+        advance(&r.common, r.path.to_string_lossy().into_owned(), fetch(r))
+    });
     let behind = all.iter().filter(|u| u.result.stops() || u.result == Outcome::Unreachable).count();
     let of = |n: usize| format!("{n} {}", if n == 1 { "repository" } else { "repositories" });
     if !args.json {

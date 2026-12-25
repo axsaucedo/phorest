@@ -878,6 +878,9 @@ impl Screen {
             }
             self.bar = Moving::at([0.0]);
         } else {
+            if lines.len() > body {
+                c.thumb(w - 1, 1, body, self.top, lines.len());
+            }
             let to = [(selected - self.top) as f64];
             if self.bar.to == [0.0] {
                 self.bar = Moving::at(to)
@@ -948,7 +951,7 @@ impl Screen {
         };
         let edge = if c.w > 60 { 4 } else { 0 };
         let room = panel.lay(c.w - 2 * edge - 4);
-        let (w, h) = (room + 4, (panel.laid.1.len() + 2).min(c.h));
+        let (w, h) = (room + 4, (panel.laid.1.len() + 2).min(if c.h > 16 { c.h - 2 } else { c.h }));
         let to = [(c.w - w) / 2, (c.h - h) / 2, w, h].map(|n| n as f64);
         if self.frame.to[2] == 0.0 {
             // It opens from its middle.
@@ -985,8 +988,16 @@ impl Screen {
             panel.bar.go([(at - panel.top) as f64]);
             c.light(if self.plain { panel.bar.to } else { panel.bar.now() }[0], (x, w), y + 1, body);
         }
-        let blank = || span(Ink::Text, " ");
-        c.across((x, w), y + h - 1, '╰', &[blank(), panel.foot.clone(), blank()].concat(), &[], '╯');
+        let long = panel.laid.1.len() > body;
+        if long {
+            c.thumb(x + w - 1, y + 1, body, panel.top, panel.laid.1.len());
+        }
+        let mut foot = [span(Ink::Text, " "), panel.foot.clone()].concat();
+        if long && selected.is_none() {
+            foot.extend([vec![(Ink::Text, "  ".into())], keys(&[("↑/↓", "scroll")])].concat());
+        }
+        foot.push((Ink::Text, " ".into()));
+        c.across((x, w), y + h - 1, '╰', &foot, &[], '╯');
         self.panel = Some(panel);
     }
 
@@ -1069,7 +1080,7 @@ fn said(name: &str, what: &str) -> Vec<Span> {
 fn stays(name: &str, blockers: &[Value]) -> Panel {
     let mut parts = vec![Part::Row(vec![(Ink::Glow, name.into()), (Ink::Text, " stays where it is.".into())])];
     parts.extend(in_the_way(blockers));
-    Panel::new(Kind::Text, "not done".into(), parts, keys(&[("j/k", "scrolls"), ("esc", "closes")]))
+    Panel::new(Kind::Text, "not done".into(), parts, keys(&[("esc", "closes")]))
 }
 
 /// The blockers with their names, in one line.
@@ -1148,7 +1159,7 @@ fn updated(repos: &[Value]) -> Panel {
     let moved = repos.iter().filter(|r| r["result"] == "updated").count();
     let table = Part::Table(sorted.into_iter().map(row).collect(), &[], &[0, 2]);
     let title = format!("main moved in {moved} of {}", repos.len());
-    Panel::new(Kind::Text, title, vec![table], keys(&[("j/k", "scrolls"), ("esc", "closes")]))
+    Panel::new(Kind::Text, title, vec![table], keys(&[("esc", "closes")]))
 }
 
 /// What a clean-up would take, and what it would leave although it is finished.
@@ -1241,7 +1252,7 @@ fn diff(name: &str, answer: &Value) -> Panel {
     }
     let base = text(&answer["base"]);
     let title = format!("{name}: {} since {}", count(commits.len(), "commit"), &base[..base.len().min(10)]);
-    Panel::new(Kind::Text, title, parts, keys(&[("j/k", "scrolls"), ("esc", "closes")]))
+    Panel::new(Kind::Text, title, parts, keys(&[("esc", "closes")]))
 }
 
 /// Changes a line of text as this key says.
@@ -1369,6 +1380,15 @@ impl Canvas {
                 self.put(x + 1, top + y, Ink::Title, "▌");
                 self.bold(x + 2, x + w - 1, top + y);
             }
+        }
+    }
+
+    /// A thicker piece of the line at the right says which part of `all` lines is shown.
+    fn thumb(&mut self, x: usize, y: usize, body: usize, top: usize, all: usize) {
+        let long = (body * body / all).max(1);
+        let from = top * (body - long.min(body)) / (all - body).max(1);
+        for n in from..(from + long).min(body) {
+            self.put(x, y + n, Ink::Glow, "┃");
         }
     }
 

@@ -389,3 +389,61 @@ def screen_diff():
         t.press(ESCAPE), t.gone("not known")
         t.press("q")
         same(t.end(), 0)
+
+
+@check("live", "x asks first, any key but y keeps the worktree, and a refusal names each thing that would be lost")
+def screen_remove():
+    p = place("screen_remove")
+    r = repo(p / "r")
+    w, fresh = worktree(r, "w", "-b", "feat"), worktree(r, "fresh")
+    tip = commit(w, "own")
+    write(w / "a.txt", "edited\n"), write(w / ".env"), write(w / "loose one"), write(w / "loose two")
+    git(r, "worktree", "lock", "--reason", "mine", w)
+    before = whole(r, w)
+    with Terminal(p) as t:
+        t.until(lambda: t.line("fresh", "new") and t.line("feat", "open"))
+        t.press("x")
+        t.until(lambda: "remove fresh" in t.text() and "trash" in t.text())
+        t.press("n"), t.gone("remove fresh")
+        t.press("x"), t.until("remove fresh")
+        t.press(ENTER), t.gone("remove fresh")
+        assert fresh.exists() and trash(p) == []
+
+        t.select("w")
+        t.press("x"), t.until("remove w")
+        # What is known to be in the way is there before one answers.
+        t.until(lambda: all(t.line(k) for k in ("changed", "untracked", "ignored", "commits", "locked")))
+        t.press("y"), t.until("stays where it is")
+        for kind, name in {"changed": "a.txt", "ignored": ".env", "locked": "mine", "commits": tip[:7], "untracked": "loose one"}.items():
+            t.until(lambda: t.line(kind, name))
+        assert t.line("loose two")
+        same(whole(r, w), before)
+        same(trash(p), [])
+        t.press("q"), t.gone("stays where it is")
+
+        t.select("fresh")
+        t.press("x"), t.until("remove fresh"), t.press("y")
+        t.until(lambda: not fresh.exists() and "fresh" not in t.selected() and t.line("trash", "fresh"))
+        t.until(lambda: "w" in t.selected() and "1 worktree " in t.text())
+        assert not has_branch(r, "fresh")
+        same([x["path"] for x in trash(p)], [str(fresh)])
+
+
+@check("live", "whoever leaves while a removal runs gets a whole one, and Ctrl-C leaves nothing half done that cannot be ended")
+def screen_leaves_busy():
+    p = place("screen_leaves_busy")
+    r = repo(p / "r")
+    write(p / "bin/lsof", '#!/bin/sh\nsleep 1\nexec /usr/sbin/lsof "$@"\n'), (p / "bin/lsof").chmod(0o755)
+    for key, code in {"q": 0, "\x03": 130}.items():
+        w = worktree(r, "w")
+        with Prompt(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"}) as t:
+            t.until(lambda: "new" in t.selected())
+            t.press("x"), t.until("remove w"), t.press("y")
+            t.until("removing w")
+            t.press(key)
+            same(t.left(), (code, ""))
+        if key == "q":
+            assert not w.exists(), "it left before the removal was done"
+        else:
+            assert w.exists() and has_branch(r, "w")
+            same(subprocess.run(["/usr/bin/pgrep", "-f", f"json remove {w}"], capture_output=True).stdout, b"", "nothing runs on")

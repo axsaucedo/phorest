@@ -7,13 +7,11 @@ the look outside of ph. In a ph pane the shader of ph does the light, and no pic
 
 import html
 import os
-import shutil
-import subprocess
 import sys
 import time
 
 import lib
-from lib import commit, git, place, repo, worktree, write
+from lib import commit, executable, git, place, repo, sleeper, worktree, write
 from screen import DOWN, ENTER, ESCAPE, Terminal, squashed
 
 W, H = 9, 18  # one cell in pixels
@@ -63,8 +61,7 @@ def world():
         commit(worktree(site, n), n)
     git(site, "worktree", "lock", "--reason", "on the demo laptop", ".github/worktrees/footer")
     git(site, "merge", "-q", "--no-ff", "--no-edit", "header")
-    write(p / "../bin/ph", f"#!/bin/sh\necho '[{{\"pane\": \"p7\", \"folder\": \"{agent}\", \"state\": \"working\"}}]'\n")
-    (p / "../bin/ph").chmod(0o755)
+    executable(p / "../bin/ph", f"#!/bin/sh\necho '[{{\"pane\": \"p7\", \"folder\": \"{agent}\", \"state\": \"working\"}}]'\n")
     return p, agent
 
 
@@ -88,7 +85,7 @@ def main():
         p, agent = world()
         OUT.mkdir(parents=True, exist_ok=True)
         env = {"PATH": f"{p.parent}/bin:{lib.ENV['PATH']}", "PH_SOCK": "/nowhere", "HOME": str(p.parent)}
-        program = subprocess.Popen(["/bin/sleep", "600"], cwd=agent)
+        program = sleeper(agent)
         try:
             for name, steps in SCENES.items():
                 if sys.argv[1:] and name not in sys.argv[1:]:

@@ -17,7 +17,7 @@ from pathlib import Path
 import lib
 from effects import Cut, back, purged, trash, whole
 from facts import snapshot, started
-from lib import answer, check, commit, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
+from lib import answer, check, commit, executable, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
 
 NEVER = "--ff-only", "--no-overwrite-ignore", "--no-autostash"
 
@@ -280,8 +280,7 @@ def update_all():
 
 def fake_ssh(path, log):
     """An ssh that notes its arguments and runs the command here instead of on the host."""
-    write(path, f'#!/bin/sh\n[ "$1" = -G ] && exit 1\necho "$0 $*" >> "{log}"\nfor last; do :; done\nexec /bin/sh -c "$last"\n')
-    path.chmod(0o755)
+    executable(path, f'#!/bin/sh\n[ "$1" = -G ] && exit 1\necho "$0 $*" >> "{log}"\nfor last; do :; done\nexec /bin/sh -c "$last"\n')
 
 
 @check("published", "ssh may not ask for a password, unless the owner set an ssh command: that one runs as he wrote it")
@@ -363,8 +362,7 @@ def update_hangs():
     slow, quick = moved(cloned("hangs_slow"), p / "slow"), moved(cloned("hangs_quick"), p / "quick")
     push(quick, {"theirs": "x\n"})
     # The shell waits for a child of its own, so stopping git alone would leave two programs behind.
-    write(p / "ssh", f'#!/bin/sh\n[ "$1" = -G ] && exit 1\n/bin/sleep 300 &\necho $$ $! > "{p}/pids.new"\nmv "{p}/pids.new" "{p}/pids"\nwait\n')
-    (p / "ssh").chmod(0o755)
+    executable(p / "ssh", f'#!/bin/sh\n[ "$1" = -G ] && exit 1\n/bin/sleep 300 &\necho $$ $! > "{p}/pids.new"\nmv "{p}/pids.new" "{p}/pids"\nwait\n')
     git(slow / "r", "remote", "set-url", "origin", "ssh://nowhere.invalid/x"), git(slow / "r", "config", "core.sshCommand", p / "ssh")
     before = state(slow)
     pids = lambda: [int(x) for x in (p / "pids").read_text().split()]
@@ -540,7 +538,7 @@ def new_hook():
     p = cloned("new_hook")
     r = p / "r"
     hook = r / ".git/hooks/post-checkout"
-    write(hook, '#!/bin/sh\necho "hook says no" >&2\ntouch "$PWD/hook-ran"\nexit 3\n'), hook.chmod(0o755)
+    executable(hook, '#!/bin/sh\necho "hook says no" >&2\ntouch "$PWD/hook-ran"\nexit 3\n')
     q = moved(p, place("new_hook_twin"))
     out = wtt(p, "new", "x", "--json", cwd=r)
     same(out.returncode, 0)
@@ -637,7 +635,7 @@ def real_work(p):
     r = p / "r"
     w = worktree(r, "w", "-b", "feat/w")
     commit(w, "sub/deep/new", "new\n"), commit(w, "a.txt", lib.LINES.replace("line 3\n", "line 3 by the branch\n"))
-    write(w / "run.sh", "#!/bin/sh\n"), (w / "run.sh").chmod(0o755), (w / "link").symlink_to("a.txt"), (w / "bin").write_bytes(bytes(range(256)))
+    executable(w / "run.sh", "#!/bin/sh\n"), (w / "link").symlink_to("a.txt"), (w / "bin").write_bytes(bytes(range(256)))
     git(w, "add", "."), git(w, "commit", "-qm", "a script, a link and bytes")
     write(w / "node_modules/x")
     commit(worktree(r, "stay"), "stay"), write(r / ".github/worktrees/stay/a.txt", "edited\n")
@@ -849,13 +847,13 @@ def land_program_comes():
     w = worktree(r, "w")
     commit(w, "deep/x")
     want = whole(r, w)
-    write(p / "bin/lsof", f"""#!/bin/sh
+    executable(p / "bin/lsof", f"""#!/bin/sh
 /usr/sbin/lsof "$@"; code=$?
 if [ -e '{r}/.git/worktrees/w/locked' ] && [ ! -e '{p}/pid' ]; then
   cd '{w}/deep' && (/bin/sleep 300 > /dev/null 2>&1 < /dev/null & echo $! > '{p}/pid')
 fi
 exit $code
-"""), (p / "bin/lsof").chmod(0o755)
+""")
     try:
         doc = land(p, code=1, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
         same((set(doc), doc["commit"]), ({"error", "commit", "blockers"}, git(r, "rev-parse", "main")))
@@ -972,7 +970,7 @@ def land_settings():
         append(r, ""), git(r, "push", "-q", "origin", "main")
         if name == "driver":
             commit(r, ".gitattributes", "list merge=mine\n")
-            write(p / "driver", '#!/bin/sh\ncat "$1" "$2" > "$1.x" && mv "$1.x" "$1"\n'), (p / "driver").chmod(0o755)
+            executable(p / "driver", '#!/bin/sh\ncat "$1" "$2" > "$1.x" && mv "$1.x" "$1"\n')
             git(r, "config", "merge.mine.driver", f"{p}/driver %A %B")
         if name == "another branch is checked out":
             git(r, "branch", "bare"), commit(r, ".gitattributes", "list merge=union\n")
@@ -1031,8 +1029,7 @@ def land_signed():
     p = cloned("land_signed")
     r = p / "r"
     commit(worktree(r, "w"), "new")
-    write(p / "signer", f'#!/bin/sh\necho "$@" >> "{p}/asked"\ncat > /dev/null\n[ -e "{p}/shut" ] && exit 1\necho "[GNUPG:] SIG_CREATED D" >&2\necho "-----BEGIN PGP SIGNATURE-----"\necho\necho fake\necho "-----END PGP SIGNATURE-----"\n')
-    (p / "signer").chmod(0o755)
+    executable(p / "signer", f'#!/bin/sh\necho "$@" >> "{p}/asked"\ncat > /dev/null\n[ -e "{p}/shut" ] && exit 1\necho "[GNUPG:] SIG_CREATED D" >&2\necho "-----BEGIN PGP SIGNATURE-----"\necho\necho fake\necho "-----END PGP SIGNATURE-----"\n')
     git(r, "config", "gpg.program", p / "signer"), git(r, "config", "user.signingKey", "mykey"), git(r, "config", "commit.gpgSign", "yes")
     q = twin_of(p)
     git(q / "r", "config", "gpg.program", p / "signer")
@@ -1124,10 +1121,10 @@ def land_switched():
     r = p / "r"
     git(r, "branch", "other"), commit(worktree(r, "w"), "new")
     other = git(r, "rev-parse", "other")
-    write(p / "bin/git", f"""#!/bin/sh
+    executable(p / "bin/git", f"""#!/bin/sh
 case "$*" in *" commit-tree "*) /usr/bin/git -C '{r}' switch -q other;; esac
 exec /usr/bin/git "$@"
-"""), (p / "bin/git").chmod(0o755)
+""")
     doc = land(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
     same((git(r, "branch", "--show-current"), git(r, "rev-parse", "other"), git(r, "rev-parse", "main")), ("other", other, doc["commit"]))
     same((git(r, "status", "--porcelain"), (r / "new").exists()), ("", False))

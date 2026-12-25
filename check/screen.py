@@ -20,7 +20,7 @@ import pyte
 
 import lib
 from effects import back, has_branch, trash, whole
-from lib import check, commit, git, place, repo, same, worktree, write
+from lib import check, commit, executable, git, place, repo, same, sleeper, worktree, write
 from mainline import cloned, push
 
 DOWN, ENTER, ESCAPE = "\x1b[B", "\r", "\x1b"
@@ -168,10 +168,6 @@ def squashed(r, name, branch):
     return w
 
 
-def sleeper(w):
-    return subprocess.Popen(["/bin/sleep", "300"], cwd=w)
-
-
 # The real event
 
 
@@ -251,7 +247,7 @@ def screen_names_first():
     for n in ("one", "two", "three"):
         commit(worktree(r, n), n)
     for name, path in {"lsof": "/usr/sbin/lsof", "du": "/usr/bin/du"}.items():
-        write(p / "bin" / name, f'#!/bin/sh\nsleep 1\nexec {path} "$@"\n'), (p / "bin" / name).chmod(0o755)
+        executable(p / "bin" / name, f'#!/bin/sh\nsleep 1\nexec {path} "$@"\n')
     with Terminal(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"}) as t:
         t.until(lambda: all(t.line(n) for n in ("one", "two", "three")))
         assert not t.line("open") and not t.line("only here"), "names only"
@@ -293,8 +289,7 @@ def screen_leaves():
                 # The screen runs its own file again for a diff. Here it finds one that names a commit no git has, and it
                 # panics while it draws that.
                 t.until(lambda: "reading" not in t.text())
-                copy.unlink(), write(copy, '#!/bin/sh\necho \'{"base": "", "commits": [{"commit": "short", "subject": ""}], "files": []}\'\n')
-                copy.chmod(0o755), t.press("d")
+                copy.unlink(), executable(copy, '#!/bin/sh\necho \'{"base": "", "commits": [{"commit": "short", "subject": ""}], "files": []}\'\n'), t.press("d")
             else:
                 wtt = int(subprocess.check_output(["/usr/bin/pgrep", "-P", str(t.p.pid)]))
                 os.kill(wtt, how) if how in signals else t.press(how)
@@ -449,7 +444,7 @@ def screen_remove():
 def screen_leaves_busy():
     p = place("screen_leaves_busy")
     r = repo(p / "r")
-    write(p / "bin/lsof", '#!/bin/sh\nsleep 1\nexec /usr/sbin/lsof "$@"\n'), (p / "bin/lsof").chmod(0o755)
+    executable(p / "bin/lsof", '#!/bin/sh\nsleep 1\nexec /usr/sbin/lsof "$@"\n')
     for key, code in {"q": 0, "\x03": 130}.items():
         w = worktree(r, "w")
         with Prompt(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"}) as t:
@@ -591,7 +586,7 @@ def screen_land():
     commit(w, "one"), commit(w, "two"), commit(odd, "a.txt", "odd\n"), worktree(r, "fresh")
     write(w / "loose")
     when = {"GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000"}
-    write(r / ".git/hooks/commit-msg", "#!/bin/sh\n"), (r / ".git/hooks/commit-msg").chmod(0o755)
+    executable(r / ".git/hooks/commit-msg", "#!/bin/sh\n")
     twin = p.parent / f"{p.name}-twin"
     git(p, "clone", "-q", r, twin), git(twin, "merge", "-q", "--no-ff", "-m", "Merge branch 'feat/w'", "origin/feat/w", env=when)
     want = git(twin, "rev-parse", "HEAD")
@@ -660,7 +655,7 @@ def screen_own_programs():
     p = place("screen_own_programs")
     w = worktree(repo(p / "r"), "w")
     # A du that takes long, and stands in the worktree meanwhile.
-    write(p / "bin/du", '#!/bin/sh\ncd "$3" && exec /bin/sleep 20\n'), (p / "bin/du").chmod(0o755)
+    executable(p / "bin/du", '#!/bin/sh\ncd "$3" && exec /bin/sleep 20\n')
     with Terminal(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"}) as t:
         t.until(lambda: "new" in t.selected() and "sizes" in t.text())
         there = lambda: subprocess.run(["/usr/sbin/lsof", "-a", "-d", "cwd", "-c", "sleep", "-Fn"], capture_output=True).stdout
@@ -754,7 +749,7 @@ def scene(name):
     r = repo(p / "shop")
     squashed(r, "done", "done")
     commit(worktree(r, "open"), "x"), worktree(r, "fresh"), worktree(r, "agent")
-    write(p / "bin/ph", f"#!/bin/sh\ncat '{p}/panes.json'\n"), (p / "bin/ph").chmod(0o755)
+    executable(p / "bin/ph", f"#!/bin/sh\ncat '{p}/panes.json'\n")
     write(p / "panes.json", '[{"pane": "p1", "folder": "%s", "state": "working"}]' % (r / ".github/worktrees/agent"))
     return p, r, {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "PH_SOCK": "/nowhere"}
 

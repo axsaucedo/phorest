@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import lib
-from lib import answer, check, commit, git, kinds, listed, place, repo, same, worktree, write, wtt
+from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, wtt
 
 
 # What is listed
@@ -878,7 +878,7 @@ def busy_unknown():
         fake = p / f"bin{i}/lsof"
         path = f"{fake.parent}:{lib.ENV['PATH']}"
         if script:
-            write(fake, f"#!/bin/sh\n{script}\n"), fake.chmod(0o755)
+            executable(fake, f"#!/bin/sh\n{script}\n")
         else:
             path = "/usr/bin:/bin"  # no lsof at all
         got = listed(p, env={"PATH": path})[str(w)]
@@ -898,7 +898,7 @@ def busy_pane():
     w, two = worktree(r, "w"), worktree(r, "two")
     panes = [PH[0] | {"folder": str(w)}, PH[0] | {"folder": str(two), "pane": "p8"}, PH[0] | {"folder": str(two), "pane": "p9"}]
     write(p / "panes.json", json.dumps(panes))
-    write(p / "bin/ph", f"#!/bin/sh\necho \"$*\" >> '{p}/asked'\ncat '{p}/panes.json'\n"), (p / "bin/ph").chmod(0o755)
+    executable(p / "bin/ph", f"#!/bin/sh\necho \"$*\" >> '{p}/asked'\ncat '{p}/panes.json'\n")
     env = {"PATH": f"{p}/bin:{lib.ENV['PATH']}"}
     with started() as start:
         start(":", w), start(":", two)
@@ -941,8 +941,7 @@ def size():
 @check("rule", "a list starts git only so often for each worktree, and most questions once for a repository")
 def git_calls():
     p, tools = place("git_calls"), place("git_calls_tools")
-    write(tools / "git", f'#!/bin/sh\necho x >>"{tools}/calls"\nexec /usr/bin/git "$@"\n')
-    (tools / "git").chmod(0o755)
+    executable(tools / "git", f'#!/bin/sh\necho x >>"{tools}/calls"\nexec /usr/bin/git "$@"\n')
     r = repo(p / "r")
 
     def calls():

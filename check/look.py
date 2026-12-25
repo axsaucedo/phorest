@@ -1,9 +1,7 @@
 """The look of phase 1: what list, diff and go draw on a terminal. ADR-002, "The look", holds the numbers of phactory."""
 
-import subprocess
-
 import lib
-from lib import cells, check, commit, git, on_terminal, place, repo, same, worktree, write, wtt
+from lib import cells, check, commit, executable, git, on_terminal, place, repo, same, sleeper, worktree, write, wtt
 
 NEON, DEEP = (184, 44, 255), (55, 13, 77)
 STOPS = (168, 112, 255), (0, 176, 255), (255, 94, 135)
@@ -142,10 +140,10 @@ def look_fits():
 def look_agents():
     p = place("look_agents")
     w = worktree(repo(p / "r"), "w")
-    write(p / "bin/ph", f"#!/bin/sh\ncat '{p}/panes.json'\n"), (p / "bin/ph").chmod(0o755)
+    executable(p / "bin/ph", f"#!/bin/sh\ncat '{p}/panes.json'\n")
     env = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "PH_SOCK": "/nowhere", "PH_PANE": "x"}
     marks = {"working": ("◐", (79, 163, 255)), "blocked": ("▲", AMBER), "done": ("●", GREEN), "idle": ("○", DIM), "error": ("✕", RED), "unknown": ("?", (180, 140, 255))}
-    sleeper = subprocess.Popen(["/bin/sleep", "300"], cwd=w)
+    program = sleeper(w)
     try:
         for state, (mark, colour) in marks.items():
             write(p / "panes.json", '[{"pane": "p1", "folder": "%s", "state": "%s"}]' % (w, state))
@@ -155,4 +153,4 @@ def look_agents():
         text = "".join(c[0] for c in line_with(cells(on_terminal(p, "list", env=env)), "busy"))
         assert not any(m in text for m, _ in marks.values()), text
     finally:
-        sleeper.kill(), sleeper.wait()
+        program.kill(), program.wait()

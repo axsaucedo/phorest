@@ -1,0 +1,624 @@
+//! The screen: every worktree in one list. One thread reads the keys and draws, others find out what there is to know and
+//! tell it.
+
+use crate::facts::{self, Facts};
+use crate::git;
+use crate::look::{self, DIM, Ink, RED, Rgb, Span, flat, plain, span, width};
+use crate::{Failure, failed, human, notes, progress, short};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use std::collections::HashMap;
+use std::ffi::{CStr, OsStr};
+use std::fs::File;
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, Instant};
+use std::{env, panic, process, thread};
+
+/// Where the screen is drawn. Not stdout, which gets only the chosen path.
+static TERMINAL: OnceLock<File> = OnceLock::new();
+/// The signal that asked the program to end.
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// The number of the reading of the list that is wanted. Whoever works for an older one stops.
+static READING: AtomicUsize = AtomicUsize::new(0);
+/// Held for reading by all that starts programs in worktrees, and for writing while somebody asks which programs are in
+/// them. Otherwise our own git would look like a program that is in the way.
+static GATE: RwLock<()> = RwLock::new(());
+
+struct Row {
+    repo: String,
+    name: String,
+    branch: Option<String>,
+    path: PathBuf,
+    /// None until it is known.
+    facts: Option<Facts>,
+    size: Option<Option<u64>>,
+}
+
+/// What the other threads tell. The first number says which reading it belongs to, the second one which row.
+enum News {
+    Rows(usize, Vec<Row>, Vec<String>),
+    Facts(usize, usize, Box<Facts>),
+    Size(usize, usize, Option<u64>),
+    Read(usize),
+}
+
+/// Numbers on their way from where they were to where they go. They are where they go at once for everybody who asks for
+/// `to`, only the drawing follows.
+struct Moving<const N: usize> {
+    from: [f64; N],
+    to: [f64; N],
+    since: Instant,
+}
+
+impl<const N: usize> Moving<N> {
+    fn at(to: [f64; N]) -> Self {
+        Moving { from: to, to, since: Instant::now() }
+    }
+
+    fn go(&mut self, to: [f64; N]) {
+        if to != self.to {
+            *self = Moving { from: self.now(), to, since: Instant::now() };
+        }
+    }
+
+    fn moves(&self) -> bool {
+        self.from != self.to && self.since.elapsed() < look::MOVE
+    }
+
+    fn now(&self) -> [f64; N] {
+        if !self.moves() {
+            return self.to;
+        }
+        let part = look::ease(self.since.elapsed().as_secs_f64() / look::MOVE.as_secs_f64());
+        std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * part)
+    }
+}
+
+struct Screen {
+    tell: Sender<News>,
+    rows: Vec<Row>,
+    /// The threads are not done with the list.
+    reading: bool,
+    /// Which of the shown rows is selected, and its path, which stays the same when the list is read again.
+    at: usize,
+    chosen: Option<PathBuf>,
+    message: Vec<Span>,
+    /// How the program ends: its exit code, and the path to print.
+    end: Option<(i32, Option<PathBuf>)>,
+    /// The first line of the list that is drawn.
+    top: usize,
+    bar: Moving<1>,
+    /// Worktrees, finished ones, and bytes.
+    counts: Moving<3>,
+    start: Instant,
+    ph: bool,
+    /// Without colour, and then nothing moves either.
+    plain: bool,
+}
+
+pub fn open() -> Result<(), Failure> {
+    let name = unsafe { libc::ttyname(0) };
+    let name = if name.is_null() { c"/dev/tty" } else { unsafe { CStr::from_ptr(name) } };
+    let terminal = File::options().write(true).custom_flags(libc::O_NOCTTY).open(OsStr::from_bytes(name.to_bytes()));
+    let terminal = terminal.map_err(|e| failed(format!("the terminal cannot be opened: {e}")))?;
+    let terminal = TERMINAL.get_or_init(|| terminal);
+    take(terminal).map_err(|e| failed(format!("the terminal cannot be used: {e}")))?;
+
+    let (tell, news) = channel();
+    let screen = Screen {
+        tell,
+        rows: Vec::new(),
+        reading: false,
+        at: 0,
+        chosen: None,
+        message: Vec::new(),
+        end: None,
+        top: 0,
+        bar: Moving::at([0.0]),
+        counts: Moving::at([0.0; 3]),
+        start: Instant::now(),
+        ph: look::in_ph(),
+        plain: env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+    };
+    let (code, path) = screen.run(terminal, &news);
+    give_back();
+    // Whoever still reads for the list stops soon. Nobody waits long for that.
+    READING.fetch_add(1, Ordering::Relaxed);
+    for _ in 0..10 {
+        if GATE.try_write().is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    if let Some(path) = path {
+        let _ = std::io::stdout().write_all(&[path.as_os_str().as_bytes(), b"\n"].concat());
+    }
+    process::exit(code);
+}
+
+/// Prepares the terminal, and sees to it that it is given back however the program ends.
+fn take(mut terminal: &File) -> std::io::Result<()> {
+    extern "C" fn note(signal: libc::c_int) {
+        SIGNAL.store(signal, Ordering::Relaxed);
+    }
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        unsafe { libc::signal(signal, note as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(move |why| {
+        give_back();
+        hook(why);
+        process::exit(101);
+    }));
+    enable_raw_mode()?;
+    // crossterm reads on after half a sequence, and would wait there for the next key. This way it gets nothing.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(0, &mut settings) == 0 {
+            settings.c_cc[libc::VMIN] = 0;
+            settings.c_cc[libc::VTIME] = 0;
+            libc::tcsetattr(0, libc::TCSANOW, &settings);
+        }
+    }
+    // The other screen, no cursor, a paste that says that it is one, and no new line after the last column.
+    terminal.write_all(b"\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?7l")
+}
+
+fn give_back() {
+    let _ = disable_raw_mode();
+    if let Some(mut terminal) = TERMINAL.get() {
+        let _ = terminal.write_all(b"\x1b[?2026l\x1b[?7h\x1b[?2004l\x1b[?25h\x1b[?1049l");
+    }
+}
+
+/// Reads the list: the names first, then what is known about each, and the sizes last.
+fn read(reading: usize, tell: Sender<News>) {
+    let wanted = || READING.load(Ordering::Relaxed) == reading;
+    let gate = GATE.read();
+    let Ok((repos, unread)) = crate::read_repos(None, false) else { return };
+    drop(gate);
+    let trees = repos.iter().flat_map(|r| r.trees.iter().map(move |t| (r, t)));
+    let trees: Vec<_> = trees.filter(|(_, t)| !t.main_checkout).enumerate().collect();
+    let row = |(_, (r, t)): &(usize, (&git::Repo, &git::Tree))| Row {
+        repo: r.path.to_string_lossy().into_owned(),
+        name: t.name.clone(),
+        branch: t.branch.clone(),
+        path: t.path.clone(),
+        facts: None,
+        size: None,
+    };
+    let _ = tell.send(News::Rows(reading, trees.iter().map(row).collect(), unread));
+
+    let gate = GATE.write();
+    let programs = if wanted() { facts::programs() } else { None };
+    drop(gate);
+    let registered = crate::registered(&repos);
+    git::parallel(&trees, |(i, (r, t))| {
+        let _gate = GATE.read();
+        if wanted() {
+            let facts = facts::facts(r, t, &registered, programs.as_ref());
+            let _ = tell.send(News::Facts(reading, *i, Box::new(facts)));
+        }
+    });
+    git::parallel(&trees, |(i, (_, t))| {
+        let _gate = GATE.read();
+        if wanted() {
+            let _ = tell.send(News::Size(reading, *i, facts::size_while(&t.path, wanted)));
+        }
+    });
+    let _ = tell.send(News::Read(reading));
+}
+
+impl Screen {
+    fn run(mut self, mut terminal: &File, news: &Receiver<News>) -> (i32, Option<PathBuf>) {
+        self.read();
+        let (mut shown, mut stale, mut moved) = (Canvas::new(0, 0, false), true, false);
+        loop {
+            while let Ok(n) = news.try_recv() {
+                self.hear(n);
+                stale = true;
+            }
+            let signal = SIGNAL.load(Ordering::Relaxed);
+            if signal != 0 {
+                return (128 + signal, None);
+            }
+            if let Some(end) = self.end.take() {
+                return end;
+            }
+            // Asked each time: a terminal that is gone has no size, and whoever changes the size may tell nobody.
+            let Some((w, h)) = look::size(terminal.as_raw_fd()) else { return (129, None) };
+            let (w, h) = if w == 0 || h == 0 { (80, 24) } else { (w, h) };
+            let moves = !self.plain && (self.bar.moves() || self.counts.moves());
+            let turns = !self.plain && self.turns();
+            // Once more after the last step, which draws the end of the way.
+            if stale || moves || moved || turns || (w, h) != (shown.w, shown.h) {
+                let next = self.draw(w, h);
+                if terminal.write_all(next.changes(&shown, self.plain).as_bytes()).is_err() {
+                    return (129, None);
+                }
+                shown = next;
+            }
+            (stale, moved) = (false, moves);
+            let mut wait = Duration::from_millis(if moves { 15 } else { 50 });
+            while event::poll(wait).unwrap_or(false) {
+                if let Ok(Event::Key(key)) = event::read()
+                    && key.kind != KeyEventKind::Release
+                {
+                    self.key(key);
+                }
+                stale = true;
+                // Keys that are here already count before the next drawing.
+                wait = Duration::from_micros(100);
+            }
+        }
+    }
+
+    fn read(&mut self) {
+        let reading = READING.fetch_add(1, Ordering::Relaxed) + 1;
+        self.reading = true;
+        let tell = self.tell.clone();
+        thread::spawn(move || read(reading, tell));
+    }
+
+    fn hear(&mut self, news: News) {
+        let wanted = READING.load(Ordering::Relaxed);
+        match news {
+            News::Rows(reading, rows, unread) if reading == wanted => {
+                // What was known stays on the screen until the new answers are here.
+                let mut old: HashMap<PathBuf, Row> = self.rows.drain(..).map(|r| (r.path.clone(), r)).collect();
+                let known = |r: Row| {
+                    let (facts, size) = old.remove(&r.path).map_or((None, None), |o| (o.facts, o.size));
+                    Row { facts, size, ..r }
+                };
+                self.rows = rows.into_iter().map(known).collect();
+                if !unread.is_empty() {
+                    self.message = span(RED, unread.join(", "));
+                }
+                self.settle();
+            }
+            News::Facts(reading, i, facts) if reading == wanted => self.rows[i].facts = Some(*facts),
+            News::Size(reading, i, size) if reading == wanted => self.rows[i].size = Some(size),
+            News::Read(reading) if reading == wanted => {
+                self.reading = false;
+                // Nothing here is known to panic, and the check of what the terminal is like after one needs one.
+                assert!(env::var_os("WTT_PANIC").is_none(), "WTT_PANIC is set");
+            }
+            _ => {}
+        }
+    }
+
+    /// The rows that are shown.
+    fn shown(&self) -> Vec<usize> {
+        (0..self.rows.len()).collect()
+    }
+
+    fn row(&self) -> Option<&Row> {
+        self.shown().get(self.at).map(|&i| &self.rows[i])
+    }
+
+    /// Finds the selected row again after the rows have changed. If it is gone, the one in its place is selected.
+    fn settle(&mut self) {
+        let shown = self.shown();
+        let chosen = shown.iter().position(|&i| Some(&self.rows[i].path) == self.chosen.as_ref());
+        self.select(chosen.unwrap_or(self.at) as isize);
+    }
+
+    fn select(&mut self, at: isize) {
+        self.at = at.clamp(0, (self.shown().len() as isize - 1).max(0)) as usize;
+        self.chosen = self.row().map(|r| r.path.clone());
+    }
+
+    fn key(&mut self, key: KeyEvent) {
+        // Escape and a letter in one go look like Alt and that letter.
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            self.key(KeyCode::Esc.into());
+            return self.key(KeyEvent::new(key.code, key.modifiers - KeyModifiers::ALT));
+        }
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        self.message.clear();
+        match key.code {
+            KeyCode::Char('c') if control => self.end = Some((130, None)),
+            KeyCode::Down => self.select(self.at as isize + 1),
+            KeyCode::Up => self.select(self.at as isize - 1),
+            KeyCode::Char('j') => self.select(self.at as isize + 1),
+            KeyCode::Char('k') => self.select(self.at as isize - 1),
+            KeyCode::Enter => self.enter(),
+            KeyCode::Esc => self.end = Some((0, None)),
+            KeyCode::Char('q') if !control => self.end = Some((0, None)),
+            _ => {}
+        }
+    }
+
+    /// Leaves for the selected worktree.
+    fn enter(&mut self) {
+        let Some((name, path)) = self.row().map(|r| (r.name.clone(), r.path.clone())) else { return };
+        if path.join(".git").exists() {
+            self.end = Some((0, Some(path)));
+        } else {
+            self.message = vec![(Ink::Glow, plain(&name)), (RED, " is gone".into())];
+            self.read();
+        }
+    }
+
+    /// Something on the screen turns, because it works.
+    fn turns(&self) -> bool {
+        let mut programs = self.rows.iter().filter_map(|r| r.facts.as_ref()?.busy.as_ref()).flatten();
+        self.reading || programs.any(|p| p.state.as_deref() == Some("working"))
+    }
+
+    fn turned(&self, spans: Vec<Span>) -> Vec<Span> {
+        let steps = if self.plain { 0 } else { (self.start.elapsed().as_millis() / look::STEP.as_millis()) as usize };
+        spans.into_iter().map(|(ink, text)| (ink, look::turned(text, steps))).collect()
+    }
+
+    fn draw(&mut self, w: usize, h: usize) -> Canvas {
+        let mut c = Canvas::new(w, h, self.ph);
+        if w < 8 || h < 3 {
+            return c;
+        }
+        let shown = self.shown();
+        // A line for each row, and one with the repository above its first row.
+        let mut lines: Vec<Result<usize, &str>> = Vec::new();
+        for (n, &i) in shown.iter().enumerate() {
+            if n == 0 || self.rows[shown[n - 1]].repo != self.rows[i].repo {
+                lines.push(Err(&self.rows[i].repo));
+            }
+            lines.push(Ok(n));
+        }
+        let body = h - 2;
+        let selected = lines.iter().position(|l| *l == Ok(self.at)).unwrap_or(0);
+        // The line above the first row belongs to it.
+        let first = if selected == 1 { 0 } else { selected };
+        self.top = self.top.min(first).max((selected + 1).saturating_sub(body)).min(lines.len().saturating_sub(body));
+
+        let finished = self.rows.iter().filter(|r| r.facts.as_ref().is_some_and(|f| f.finished)).count();
+        let bytes: u64 = self.rows.iter().filter_map(|r| r.size.flatten()).sum();
+        self.counts.go([self.rows.len() as f64, finished as f64, bytes as f64]);
+        let [all, finished, bytes] = if self.plain { self.counts.to } else { self.counts.now() };
+        let mut right = vec![
+            (Ink::Glow, format!("{all:.0}")),
+            (DIM, if all.round() == 1.0 { " worktree" } else { " worktrees" }.to_string()),
+            (Ink::Glow, format!("  {finished:.0}")),
+            (DIM, " finished".into()),
+        ];
+        if bytes > 0.0 {
+            right.extend([(Ink::Glow, format!("  {}", human(bytes as u64))), (DIM, " on disk".into())]);
+        }
+        c.across(0, '╭', &span(Ink::Title, " wtt "), &right, '╮');
+
+        let rows = self.table(&shown, w - 4);
+        for y in 0..body {
+            c.put(0, y + 1, Ink::Glow, "│");
+            c.put(w - 1, y + 1, Ink::Glow, "│");
+            match lines.get(self.top + y) {
+                Some(Err(repo)) => c.heading(y + 1, &short(repo)),
+                Some(Ok(n)) => _ = c.spans(2, y + 1, &rows[*n]),
+                None => {}
+            }
+        }
+        if shown.is_empty() {
+            self.bar = Moving::at([0.0]);
+        } else {
+            let to = [(selected - self.top) as f64];
+            if self.bar.to == [0.0] {
+                self.bar = Moving::at(to)
+            } else {
+                self.bar.go(to)
+            }
+            self.light(&mut c, w, body);
+        }
+        let right = if self.reading {
+            let known = self.rows.iter().filter(|r| r.facts.is_some()).count();
+            let mut right = self.turned(look::mark("working").into_iter().collect());
+            right.push((DIM, format!(" reading {known} of {}", self.rows.len())));
+            right
+        } else {
+            Vec::new()
+        };
+        c.across(h - 1, '╰', &self.message, &right, '╯');
+        c
+    }
+
+    /// The ground of the selected row. On its way it leaves one row from the right while it comes into the next.
+    fn light(&self, c: &mut Canvas, w: usize, body: usize) {
+        let [at] = if self.plain { self.bar.to } else { self.bar.now() };
+        for y in 0..body {
+            let part = 1.0 - (y as f64 - at).abs();
+            if part > 0.0 {
+                c.light(1, 1 + ((w - 2) as f64 * part).round() as usize, y + 1);
+            }
+            if part >= 0.5 {
+                c.put(1, y + 1, Ink::Title, "▌");
+                c.bold(2, w - 1, y + 1);
+            }
+        }
+    }
+
+    /// The shown rows in columns that fit into the room. When it gets narrow, whole columns give way, the least telling
+    /// one first.
+    fn table(&self, shown: &[usize], room: usize) -> Vec<Vec<Span>> {
+        const LEAST: [usize; 7] = [16, 14, 8, 3, 7, 4, 18];
+        const NOTES: usize = 6;
+        let rows: Vec<Vec<Vec<Span>>> = shown.iter().map(|&i| self.columns(&self.rows[i])).collect();
+        let mut kept: Vec<usize> = (0..=NOTES).collect();
+        for column in [4, 5, 1, 3] {
+            let least = |c: usize| rows.iter().map(|r| width(&flat(&r[c]))).max().unwrap_or(0).min(LEAST[c]) + 2;
+            if kept.iter().map(|&c| least(c)).sum::<usize>() <= room + 2 {
+                break;
+            }
+            kept.retain(|&c| c != column);
+        }
+        let keep = |row: Vec<Vec<Span>>| {
+            row.into_iter().enumerate().filter(|(c, _)| kept.contains(c)).map(|(_, cell)| cell).collect()
+        };
+        let place =
+            |columns: &[usize]| columns.iter().filter_map(|c| kept.iter().position(|k| k == c)).collect::<Vec<_>>();
+        look::table(rows.into_iter().map(keep).collect(), &place(&[3, 5]), &place(&[0, 1, NOTES]), Some(room))
+    }
+
+    fn columns(&self, row: &Row) -> Vec<Vec<Span>> {
+        let branch = row.branch.as_deref().unwrap_or("-");
+        let mut all = vec![
+            span(Ink::Glow, plain(&row.name)),
+            span(if branch == row.name { DIM } else { Ink::Text }, plain(branch)),
+        ];
+        match &row.facts {
+            Some(facts) => all.extend(progress(facts)),
+            None => all.extend([vec![], vec![], vec![]]),
+        }
+        // As wide as the longest word, so that the columns stay in their place while answers arrive.
+        for (column, least) in [(2, 8), (3, 3), (4, 5)] {
+            let missing = least - width(&flat(&all[column])).min(least);
+            all[column].push((Ink::Text, " ".repeat(missing)));
+        }
+        all.push(match row.size {
+            Some(size) => span(Ink::Text, size.map_or("?".into(), human)),
+            None => span(Ink::Text, "    "),
+        });
+        let mut notes = self.turned(row.facts.as_ref().map(notes).unwrap_or_default());
+        // Text of several pieces loses its end when it is cut, and here that is the least telling part.
+        notes.push((Ink::Text, String::new()));
+        all.push(notes);
+        all
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Cell {
+    /// Empty for the right half of a wide letter.
+    text: String,
+    colour: Option<Rgb>,
+    ground: Option<Rgb>,
+    bold: bool,
+}
+
+/// What the terminal shall show.
+struct Canvas {
+    w: usize,
+    h: usize,
+    ph: bool,
+    cells: Vec<Cell>,
+}
+
+impl Canvas {
+    fn new(w: usize, h: usize, ph: bool) -> Canvas {
+        let blank = Cell { text: " ".into(), colour: None, ground: None, bold: false };
+        Canvas { w, h, ph, cells: vec![blank; w * h] }
+    }
+
+    /// Writes text from this place on, as far as the line goes, and gives the place after it.
+    fn put(&mut self, mut x: usize, y: usize, ink: Ink, text: &str) -> usize {
+        for letter in text.chars() {
+            let wide = width(letter.encode_utf8(&mut [0; 4]));
+            if y >= self.h || x + wide > self.w {
+                break;
+            }
+            let at = y * self.w + x;
+            if wide == 0 {
+                // An accent belongs to the letter before it.
+                if x > 0 {
+                    let half = x > 1 && self.cells[at - 1].text.is_empty();
+                    self.cells[at - 1 - half as usize].text.push(letter);
+                }
+                continue;
+            }
+            // Half of a wide letter cannot stay.
+            if self.cells[at].text.is_empty() && x > 0 {
+                self.cells[at - 1].text = " ".into();
+            }
+            if x + wide < self.w && self.cells[at + wide].text.is_empty() {
+                self.cells[at + wide].text = " ".into();
+            }
+            let (colour, ground) = look::colours(self.ph, ink, x, y);
+            let bold = ink == Ink::Title;
+            self.cells[at] = Cell { text: letter.into(), colour, ground, bold };
+            if wide == 2 {
+                self.cells[at + 1] = Cell { text: String::new(), colour, ground, bold };
+            }
+            x += wide;
+        }
+        x
+    }
+
+    fn spans(&mut self, x: usize, y: usize, spans: &[Span]) -> usize {
+        spans.iter().fold(x, |x, (ink, text)| self.put(x, y, *ink, text))
+    }
+
+    /// A line of the frame with text at its left and at its right. The right one goes first when both do not fit.
+    fn across(&mut self, y: usize, start: char, left: &[Span], right: &[Span], end: char) {
+        let room = self.w - 4;
+        let left = look::fit(left.to_vec(), room);
+        self.put(0, y, Ink::Glow, &format!("{start}{}{end}", "─".repeat(self.w - 2)));
+        let x = self.spans(2, y, &left);
+        let long = width(&flat(right)) + 2;
+        if long > 2 && x + long < self.w - 1 {
+            let x = self.put(self.w - 2 - long, y, Ink::Text, " ");
+            let x = self.spans(x, y, right);
+            self.put(x, y, Ink::Text, " ");
+        }
+    }
+
+    /// The repository of the rows below, on a line that does not glow.
+    fn heading(&mut self, y: usize, repo: &str) {
+        let repo = look::middle(repo, self.w - 6);
+        let (above, name) = repo.split_at(repo.rfind('/').map_or(0, |i| i + 1));
+        let from = self.put(2, y, DIM, above);
+        let to = self.put(from, y, Ink::Text, name);
+        self.bold(from, to, y);
+        let rule = Ink::Is(look::dimmed(None));
+        self.put(to + 1, y, rule, &"─".repeat((self.w - 2).saturating_sub(to + 1)));
+    }
+
+    /// Puts the ground of the selected row under what stands there.
+    fn light(&mut self, from: usize, to: usize, y: usize) {
+        for x in from..to.min(self.w) {
+            self.cells[y * self.w + x].ground = Some(look::ground(self.ph));
+        }
+    }
+
+    fn bold(&mut self, from: usize, to: usize, y: usize) {
+        for x in from..to.min(self.w) {
+            self.cells[y * self.w + x].bold = true;
+        }
+    }
+
+    /// The bytes that turn what the terminal shows into this. Empty when nothing has changed.
+    fn changes(&self, old: &Canvas, plain: bool) -> String {
+        let new = (self.w, self.h) != (old.w, old.h);
+        let (mut out, mut style, mut next) = (String::new(), (None, None, false), None);
+        for (i, cell) in self.cells.iter().enumerate() {
+            if cell.text.is_empty() || (!new && *cell == old.cells[i]) {
+                continue;
+            }
+            if next != Some(i) || i % self.w == 0 {
+                out += &format!("\x1b[{};{}H", i / self.w + 1, i % self.w + 1);
+            }
+            if !plain && style != (cell.colour, cell.ground, cell.bold) {
+                style = (cell.colour, cell.ground, cell.bold);
+                out += if cell.bold { "\x1b[0;1m" } else { "\x1b[0m" };
+                if let Some((r, g, b)) = cell.colour {
+                    out += &format!("\x1b[38;2;{r};{g};{b}m");
+                }
+                if let Some((r, g, b)) = cell.ground {
+                    out += &format!("\x1b[48;2;{r};{g};{b}m");
+                }
+            }
+            out += &cell.text;
+            // A terminal may have its own mind about how wide an unusual letter is, so the next one gets its place.
+            next = Some(i + 1).filter(|_| cell.text.is_ascii() || "─│".contains(&cell.text));
+        }
+        if out.is_empty() {
+            return out;
+        }
+        let clear = if new { "\x1b[2J" } else { "" };
+        let reset = if plain { "" } else { "\x1b[0m" };
+        format!("\x1b[?2026h{clear}{out}{reset}\x1b[?2026l")
+    }
+}

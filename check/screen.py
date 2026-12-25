@@ -569,3 +569,44 @@ def screen_clean():
         assert dirty.exists() and unfinished.exists()
         same({x["path"] for x in trash(p)}, {str(done), str(merged)})
         t.until(lambda: "2 worktrees  1 finished" in t.text())
+
+
+@check("live", "l merges into main what git merge --no-ff would, takes the worktree away, and stops at a conflict with nothing changed")
+def screen_land():
+    p = place("screen_land")
+    r = repo(p / "r")
+    w, odd = worktree(r, "w", "-b", "feat/w"), worktree(r, "odd")
+    commit(w, "one"), commit(w, "two"), commit(odd, "a.txt", "odd\n"), worktree(r, "fresh")
+    write(w / "loose")
+    when = {"GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000"}
+    write(r / ".git/hooks/commit-msg", "#!/bin/sh\n"), (r / ".git/hooks/commit-msg").chmod(0o755)
+    twin = p.parent / f"{p.name}-twin"
+    git(p, "clone", "-q", r, twin), git(twin, "merge", "-q", "--no-ff", "-m", "Merge branch 'feat/w'", "origin/feat/w", env=when)
+    want = git(twin, "rev-parse", "HEAD")
+    with Terminal(p, env=when) as t:
+        t.select("w")
+        main = git(r, "rev-parse", "main")
+        t.press("l"), t.until("land w"), t.until(lambda: t.line("untracked", "loose"))
+        assert not t.line("commits"), "commits that only it has are what lands"
+        t.press("y"), t.until("stays where it is"), t.until(lambda: t.line("untracked", "loose"))
+        same(git(r, "rev-parse", "main"), main)
+        t.press(ESCAPE), t.gone("stays where it is")
+        (w / "loose").unlink()
+        t.press("l"), t.until("land w"), t.press("n"), t.gone("land w")
+        t.press("l"), t.until("land w"), t.press("y")
+        t.until(lambda: t.line("w has landed") and t.line("commit-msg hook"))
+        same(git(r, "rev-parse", "main"), want)
+        assert not w.exists() and not has_branch(r, "feat/w") and (r / "two").exists()
+        same([x["path"] for x in trash(p)], [str(w)])
+        t.press(ESCAPE), t.gone("commit-msg")
+
+        commit(r, "a.txt", "main\n")
+        main = git(r, "rev-parse", "main")
+        for name, why in {"odd": "conflicts with main in a.txt", "fresh": "no commit of its own"}.items():
+            t.select(name)
+            t.press("l"), t.until(f"land {name}"), t.press("y")
+            t.until("not done"), t.until(lambda: why in " ".join(re.sub("[│╭╮╰╯─]", " ", t.text()).split()))
+            t.press(ESCAPE), t.gone("not done")
+            t.until(lambda: "reading" not in t.text())
+        same(git(r, "rev-parse", "main"), main)
+        assert odd.exists() and has_branch(r, "odd")

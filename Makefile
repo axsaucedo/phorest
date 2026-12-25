@@ -4,8 +4,14 @@
 help: ## list the targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
-setup: ## fetch the crates
+PYTHON := .venv/bin/python
+
+setup: $(PYTHON) ## fetch the crates, and into ./.venv the terminal emulator that the checks read the screen with
 	cargo fetch --locked
+
+$(PYTHON):
+	uv venv --quiet .venv
+	uv pip install --quiet --python $(PYTHON) pyte==0.8.2 wcwidth==0.2.13
 
 build: ## build target/release/wtt
 	cargo build --release --locked -j 2
@@ -13,11 +19,11 @@ build: ## build target/release/wtt
 run: build ## run wtt, for example make run ARGS="list --size"
 	@./target/release/wtt $(ARGS)
 
-test: build ## run the checks in check/, or only the matching ones: make test ONLY=busy
-	@python3 check/run.py $(ONLY)
+test: build $(PYTHON) ## run the checks in check/, or only the matching ones: make test ONLY=busy
+	@$(PYTHON) check/run.py $(ONLY)
 
-holdout: build ## run the checks that the builder does not see
-	@python3 holdout/run.py
+holdout: build $(PYTHON) ## run the checks that the builder does not see
+	@$(PYTHON) holdout/run.py
 
 lint: ## formatting, clippy, and the list of what may not be borrowed
 	@for n in $$(grep '^- \*\*' FORBIDDEN.md | grep -o '`[^`]*`' | tr -d '`' | sed 's/\*/.*/'); do \

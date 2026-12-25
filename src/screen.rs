@@ -382,6 +382,11 @@ fn keys(all: &[(&str, &str)]) -> Vec<Span> {
     all.iter().enumerate().flat_map(one).collect()
 }
 
+/// The foot of a question. Only the key that changes something has light.
+fn question(yes: &str) -> Vec<Span> {
+    keys(&[("y", yes)]).into_iter().chain([(DIM, "  any other key does nothing".into())]).collect()
+}
+
 impl Screen {
     fn run(mut self, mut terminal: &File, news: &Receiver<News>) -> (i32, Option<PathBuf>) {
         self.read();
@@ -570,7 +575,7 @@ impl Screen {
     /// Opens a panel that asks before something changes.
     fn ask(&mut self, what: What, name: &str, args: &[&OsStr], title: String, parts: Vec<Part>, yes: &str) {
         let kind = Kind::Ask(what, name.into(), args.iter().map(|a| a.to_os_string()).collect());
-        self.panel = Some(Panel::new(kind, title, parts, keys(&[("y", yes), ("any other key", "does nothing")])));
+        self.panel = Some(Panel::new(kind, title, parts, question(yes)));
     }
 
     fn ask_remove(&mut self) {
@@ -605,7 +610,7 @@ impl Screen {
             Part::Text(
                 Ink::Text,
                 format!(
-                    "Main is brought up to date, {branch} is merged{} with a merge commit.",
+                    "Main is brought up to date, and a merge commit brings in {branch}{}.",
                     ahead.unwrap_or_default()
                 ),
             ),
@@ -1191,7 +1196,7 @@ fn finished(answer: &Value) -> Panel {
     }
     let title = format!("clean up {}", count(go.len(), "worktree"));
     let kind = Kind::Ask(What::Clean, count(go.len(), "worktree"), vec!["clean".into(), "--yes".into()]);
-    Panel::new(kind, title, vec![table], keys(&[("y", "removes them"), ("any other key", "does nothing")]))
+    Panel::new(kind, title, vec![table], question("removes them"))
 }
 
 fn in_trash(all: &[Value]) -> Panel {

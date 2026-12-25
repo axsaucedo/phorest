@@ -63,6 +63,7 @@ enum What {
     Finished,
     New,
     Clean,
+    Update,
     Land,
     Remove,
     Restore,
@@ -76,6 +77,7 @@ impl What {
             What::Remove => "removing",
             What::Clean => "cleaning up",
             What::Land => "landing",
+            What::Update => "updating",
             What::Restore => "restoring",
             What::Diff | What::Trash | What::Finished => "",
         }
@@ -524,6 +526,11 @@ impl Screen {
 
     /// Says what a command that changes something has done, or why not.
     fn done(&mut self, what: What, name: &str, answer: &Value) {
+        if what == What::Update && answer["repos"].is_array() {
+            self.end = self.after.take();
+            self.panel = Some(updated(list(&answer["repos"])));
+            return;
+        }
         if let Some(why) = answer["error"].as_str() {
             self.after = None;
             self.panel = Some(match list(&answer["blockers"]) {
@@ -545,7 +552,7 @@ impl Screen {
             What::Clean => {
                 said(&count(list(&answer["removed"]).len(), "worktree"), " in the trash, t brings them back")
             }
-            What::Diff | What::Trash | What::Finished => Vec::new(),
+            _ => Vec::new(),
         };
         let notes: Vec<&str> = list(&answer["notes"]).iter().filter_map(Value::as_str).collect();
         let notes =
@@ -688,6 +695,12 @@ impl Screen {
             KeyCode::Char('c') if self.idle() => {
                 READING.fetch_add(1, Ordering::Relaxed);
                 self.wait(What::Finished, "finished worktrees", &["clean".as_ref()]);
+            }
+            KeyCode::Char('u') if self.idle() => {
+                let text =
+                    "Every repository is fetched and its main is fast-forwarded. Where that cannot be, main stays.";
+                let parts = vec![Part::Text(Ink::Text, text.into())];
+                self.ask(What::Update, "every main", &["update".as_ref()], "update main".into(), parts, "updates them");
             }
             KeyCode::Char('t') => self.wait(What::Trash, "the trash", &["trash".as_ref()]),
             KeyCode::Char('?') => self.panel = Some(help()),
@@ -986,7 +999,7 @@ impl Screen {
     }
 }
 
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 13] = [
     ("j k", "or the arrows, move"),
     ("enter", "leaves and goes to the worktree"),
     ("/", "filters by a part of REPO/NAME or branch"),
@@ -995,6 +1008,7 @@ const KEYS: [(&str, &str); 12] = [
     ("x", "moves it to the trash"),
     ("l", "lands it: merges it into main and removes it"),
     ("c", "cleans up the finished ones, in every repository"),
+    ("u", "brings main up to date, in every repository"),
     ("t", "shows the trash, and enter restores there"),
     ("?", "shows the keys"),
     ("esc", "closes a panel, clears the filter, or leaves"),
@@ -1057,6 +1071,32 @@ fn new(name: String) -> Panel {
     let row = vec![(Ink::Glow, "❯ ".into()), (Ink::Text, plain(&name)), (Ink::Text, " ".into())];
     let parts = vec![Part::Row(row), Part::Row(span(DIM, "one name for the worktree and its branch"))];
     Panel::new(Kind::New(name), "new worktree".into(), parts, keys(&[("enter", "goes on"), ("esc", "closes")]))
+}
+
+/// How main is in each repository. Those that did not move for a reason stand first.
+fn updated(repos: &[Value]) -> Panel {
+    let ink = |result: &str| match result {
+        "diverged" | "blocked" => AMBER,
+        "unreachable" => RED,
+        "updated" => Ink::Text,
+        _ => DIM,
+    };
+    let row = |r: &Value| {
+        let result = text(&r["result"]);
+        let repo = short(r["repo"].as_str().unwrap_or_default());
+        vec![span(Ink::Glow, repo), span(ink(&result), result), span(DIM, text(&r["detail"]))]
+    };
+    let mut sorted: Vec<&Value> = repos.iter().collect();
+    let place = |r: &&Value| match text(&r["result"]).as_str() {
+        "diverged" | "blocked" | "unreachable" => 0,
+        "updated" => 1,
+        _ => 2,
+    };
+    sorted.sort_by_key(place);
+    let moved = repos.iter().filter(|r| r["result"] == "updated").count();
+    let table = Part::Table(sorted.into_iter().map(row).collect(), &[], &[0, 2]);
+    let title = format!("main moved in {moved} of {}", repos.len());
+    Panel::new(Kind::Text, title, vec![table], keys(&[("j/k", "scrolls"), ("esc", "closes")]))
 }
 
 /// What a clean-up would take, and what it would leave although it is finished.

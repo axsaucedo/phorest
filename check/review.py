@@ -125,3 +125,19 @@ def copied_repository():
     wtt(p / "copy", "restore", t["id"])
     after = files(r)
     same(sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k)), [], "changed in the original")
+
+
+@check("live", "a branch that another worktree checks out during the removal is not deleted under it")
+def branch_taken_meanwhile():
+    p = place("branch_taken_meanwhile")
+    r = repo(p / "r")
+    c = commit(worktree(r, "w"), "mine")
+    # The agent comes right after HEAD in the trash has let go of the branch.
+    write(p / "bin/git", f"""#!/bin/sh
+/usr/bin/git "$@"; code=$?
+case "$*" in *"--no-deref HEAD"*) /usr/bin/git -C '{r}' worktree add -q '{p}/agent' w > /dev/null 2>&1;; esac
+exit $code
+"""), (p / "bin/git").chmod(0o755)
+    answer(p, "remove", "w", "--force", env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
+    same(git(p / "agent", "symbolic-ref", "HEAD"), "refs/heads/w", "the fixture")
+    same(git(p / "agent", "rev-parse", "--verify", "-q", "HEAD", ok=False), c)

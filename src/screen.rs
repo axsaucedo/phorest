@@ -1,7 +1,7 @@
 //! The screen: every worktree in one list. One thread reads the keys and draws, others find out what there is to know and
 //! tell it.
 
-use crate::facts::{self, Facts};
+use crate::facts::{self, Facts, State};
 use crate::git;
 use crate::look::{self, AMBER, DIM, GREEN, Ink, Line, RED, Rgb, Span, flat, plain, span, width};
 use crate::{Failure, age, count, failed, human, notes, progress, short};
@@ -831,7 +831,9 @@ impl Screen {
             }
             lines.push(Ok(n));
         }
-        let body = h - 2;
+        // The details need room that a small list has more use for.
+        let detail = if h >= 16 && !shown.is_empty() { 3 } else { 0 };
+        let body = h - 2 - detail;
         let selected = lines.iter().position(|l| *l == Ok(self.at)).unwrap_or(0);
         // The line above the first row belongs to it.
         let first = if selected == 1 { 0 } else { selected };
@@ -884,6 +886,16 @@ impl Screen {
             }
             c.light(if self.plain { self.bar.to } else { self.bar.now() }[0], (0, w), 1, body);
         }
+        if let (1.., Some(row)) = (detail, self.row()) {
+            let blockers = row.facts.as_ref().map(|f| names(list(&json!(f.blockers)))).unwrap_or_default();
+            let name = span(Ink::Title, format!(" {} ", plain(&row.name)));
+            c.across((0, w), h - 4, '├', &name, &[], '┤');
+            let path = span(DIM, short(&row.path.to_string_lossy()));
+            for (y, line) in [(h - 3, path), (h - 2, blockers)] {
+                c.put(0, y, Ink::Glow, &format!("│{}│", " ".repeat(w - 2)));
+                c.spans(2, y, &look::fit(line, w - 4));
+            }
+        }
         let right = if let Some((what, name)) = &self.doing {
             let mut right = self.turned(look::mark("working").into_iter().collect());
             right.push((DIM, format!(" {} {name}", what.doing())));
@@ -896,9 +908,37 @@ impl Screen {
         } else {
             Vec::new()
         };
-        c.across((0, w), h - 1, '╰', &self.message, &right, '╯');
+        let left = if self.message.is_empty() { self.foot(w - 6 - width(&flat(&right))) } else { self.message.clone() };
+        c.across((0, w), h - 1, '╰', &left, &right, '╯');
         self.draw_panel(&mut c);
         c
+    }
+
+    /// The keys that make sense right now, as many as fit. The last one leads to all the others.
+    fn foot(&self, room: usize) -> Vec<Span> {
+        let row = self.row();
+        let facts = row.and_then(|r| r.facts.as_ref());
+        let any = row.is_some();
+        let lands = facts.is_some_and(|f| matches!(f.state, State::Open | State::Merged));
+        let all = [
+            (any, "enter", "goes there"),
+            (self.typing, "esc", "ends typing"),
+            (!self.typing && any, "d", "diff"),
+            (!self.typing, "n", "new"),
+            (!self.typing && any, "x", "remove"),
+            (!self.typing && lands, "l", "land"),
+            (!self.typing && self.rows.iter().any(|r| r.facts.as_ref().is_some_and(|f| f.finished)), "c", "clean"),
+            (!self.typing, "u", "update"),
+            (!self.typing, "t", "trash"),
+            (!self.typing && !self.rows.is_empty(), "/", "filter"),
+            (!self.typing, "?", "keys"),
+        ];
+        let mut all: Vec<_> = all.iter().filter(|k| k.0).map(|k| (k.1, k.2)).collect();
+        while all.len() > 1 && width(&flat(&keys(&all))) + 2 > room {
+            all.remove(all.len() - 2);
+        }
+        let blank = || span(Ink::Text, " ");
+        [blank(), keys(&all), blank()].concat()
     }
 
     fn draw_panel(&mut self, c: &mut Canvas) {
@@ -1030,6 +1070,18 @@ fn stays(name: &str, blockers: &[Value]) -> Panel {
     let mut parts = vec![Part::Row(vec![(Ink::Glow, name.into()), (Ink::Text, " stays where it is.".into())])];
     parts.extend(in_the_way(blockers));
     Panel::new(Kind::Text, "not done".into(), parts, keys(&[("j/k", "scrolls"), ("esc", "closes")]))
+}
+
+/// The blockers with their names, in one line.
+fn names(blockers: &[Value]) -> Vec<Span> {
+    let one = |b: &Value| {
+        let kind = text(&b["kind"]);
+        let names = list(&b["names"]).iter().map(|n| crate::named_blocker(&kind, n.as_str().unwrap_or_default()));
+        let names = names.take(20).collect::<Vec<_>>().join(", ");
+        [(AMBER, format!("{kind} ")), (Ink::Text, format!("{names}  "))]
+    };
+    let all: Vec<Span> = blockers.iter().flat_map(one).collect();
+    if all.is_empty() { span(DIM, "nothing is in the way of removing it") } else { all }
 }
 
 /// Each kind of blocker with all of its names, and with what to do about it.

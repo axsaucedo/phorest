@@ -38,3 +38,51 @@ This lasts until you close the shell. Do the tour in its order, since each step 
 ## Feature tour
 
 Each picture is a rendering of the program's real output, typed into a real zsh by `docs/walkthrough/render.py`, and not a photograph of a window. It has the colours of a ph pane, without the light that the shader of ph adds. The pictures call the demo folder `~`, so your paths are longer. Your hashes, IDs and process numbers differ, and your prompt does too.
+
+### 1. See every worktree on one screen
+
+You are in `shop`, in the demo.
+
+```sh
+wtt
+```
+
+![The screen: eight worktrees in three repositories, with branch, state, age, commits ahead and behind, size, and in amber what is only there](docs/walkthrough/01-screen.svg)
+*`wtt`, in a terminal of 110 by 30.*
+
+- **Right:** eight worktrees in three repositories. The names are there at once, sizes come last. `cart` is `merged`, and `login` is `squashed`: its commits are not in main, but its work is. Amber names what exists only there.
+- **Broken:** `login` says `open`, a row stays without its facts, or the terminal is garbled after you leave with `q`.
+
+### 2. Ask for the keys
+
+On the screen, press `?`. Escape closes it. Move with `j` and `k` or the arrows and watch the bar glide.
+
+![A panel over the dimmed list that names each key and what it does](docs/walkthrough/02-keys.svg)
+*`?` on the screen, in a terminal of 110 by 30.*
+
+- **Right:** the panel lies over the dimmed list, and the bar takes about 200 ms to its new row without making a key wait.
+- **Broken:** a key in the panel does something else than it says, or something still moves when you do nothing.
+
+### 3. Find one by typing
+
+Still on the screen, type `/pay`.
+
+![The list with only the payment worktree left, and the typed text in the title line](docs/walkthrough/03-filter.svg)
+*`/pay` on the screen, in a terminal of 110 by 30.*
+
+- **Right:** one of eight is left, and the strip at the bottom names the files and commits that exist only there.
+- **Broken:** the row is missing, or the names at the bottom are not in that worktree.
+
+### 4. Go there
+
+Press Enter. The screen ends and your shell stands in that worktree.
+
+```sh
+git branch --show-current
+```
+
+![The shell says that it is on the branch feat/payment](docs/walkthrough/04-enter.svg)
+*The shell after Enter on `payment`, in a terminal of 110 by 30.*
+
+- **Right:** it says `feat/payment`.
+- **Broken:** a path is printed and the folder has not changed. Then `eval "$(wtt shell)"` from the set up is missing in this shell.

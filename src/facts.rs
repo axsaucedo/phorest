@@ -2,7 +2,7 @@
 
 use crate::git::{self, CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -31,6 +31,9 @@ pub struct Facts {
     pub busy: Option<Vec<Busy>>,
     pub blockers: Vec<Blocker>,
     pub size: Option<u64>,
+    /// The known caches in it, for `in_caches`.
+    #[serde(skip)]
+    pub caches: Vec<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -78,6 +81,7 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
     let status = tree.admin.as_ref().map_or(Err(String::new()), |_| status(&tree.path));
     let count =
         |f: fn(&Status) -> &Vec<String>| status.as_ref().ok().filter(|s| s.missed.is_none()).map(|s| f(s).len());
+    let caches = status.iter().flat_map(|s| &s.caches).map(|c| tree.path.join(c)).collect();
     let state = state(repo, tree);
     let busy = programs.map(|p| p.inside(&tree.path));
     let blockers = blockers(repo, tree, registered, state, status.as_ref(), busy.as_deref());
@@ -99,7 +103,46 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
         busy,
         blockers,
         size: None,
+        caches,
     }
+}
+
+/// The repositories in the known caches of a worktree, as an editable install clones them. The list does not ask this,
+/// since a cache can hold a hundred thousand files. Everything that removes a worktree does.
+pub fn in_caches(tree: &Path, caches: &[PathBuf]) -> Vec<Blocker> {
+    let (mut todo, mut inside) = (caches.to_vec(), Vec::new());
+    while let Some(dir) = todo.pop() {
+        // A link is not followed, and a cache that is a file cannot be read as a folder.
+        let entries: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().collect();
+        if entries.iter().any(|e| e.file_name() == ".git") {
+            inside.push(dir);
+        } else {
+            todo.extend(entries.iter().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+        }
+    }
+    inside.sort();
+    let (nested, ignored): (Vec<_>, Vec<_>) =
+        inside.into_iter().partition(|r| has_worktrees_outside(&r.join(".git"), tree));
+    let nested = nested.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+    let ignored = ignored.iter().map(|r| format!("{}/", r.strip_prefix(tree).unwrap_or(r).display())).collect();
+    [("nested", nested), ("ignored", ignored)].map(|(kind, names)| Blocker { kind: kind.into(), names }).into()
+}
+
+/// Puts those names to the ones that are there already. Were any of them new?
+pub fn add(all: &mut Vec<Blocker>, more: Vec<Blocker>) -> bool {
+    let mut any = false;
+    for Blocker { kind, mut names } in more {
+        let old = all.iter_mut().find(|b| b.kind == kind);
+        let known: HashSet<&String> = old.iter().flat_map(|b| &b.names).collect();
+        names.retain(|n| !known.contains(n));
+        any |= !names.is_empty();
+        match old {
+            Some(b) => b.names.extend(names),
+            None if names.is_empty() => {}
+            None => all.push(Blocker { kind, names }),
+        }
+    }
+    any
 }
 
 /// Bytes on disk. du says nothing useful when it could not look into a folder, and fails then. The screen stops one that
@@ -378,6 +421,7 @@ pub struct Status {
     pub untracked: Vec<String>,
     /// Without the known caches.
     pub ignored: Vec<String>,
+    pub caches: Vec<String>,
     /// What git said about a folder that it could not look into.
     pub missed: Option<String>,
 }
@@ -406,7 +450,8 @@ fn status(path: &Path) -> Result<Status, String> {
             }
             b'u' => s.changed.push(name(11)),
             b'?' => s.untracked.push(name(2)),
-            b'!' if !is_cache(path, &name(2)) => s.ignored.push(name(2)),
+            b'!' if is_cache(path, &name(2)) => s.caches.push(name(2)),
+            b'!' => s.ignored.push(name(2)),
             _ => {}
         }
     }

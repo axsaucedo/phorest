@@ -4,7 +4,7 @@ import os
 import subprocess
 
 import lib
-from effects import attack, files, in_trash, note, run_git_fails
+from effects import attack, calm, files, in_trash, note, run_git_fails
 from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, wtt
 
 
@@ -378,3 +378,33 @@ def rebase_autostash():
         answer(p, "restore", t["id"])
         git(w, "rebase", "--abort")
         same((w / "a.txt").read_text(), "not committed\n", way)
+
+
+@check("live", "a repository in a cache folder is named by remove, clean and land, wherever it lies, and a cache without one is not")
+def repository_in_cache():
+    p = place("repository_in_cache")
+    r = repo(p / "r")
+    write(r / ".git/info/exclude", ".venv\n")
+    ws = {n: worktree(r, n) for n in ("deep", "own", "plain")}
+    for n, w in ws.items():
+        commit(w, n), git(r, "merge", "-q", "--no-ff", "--no-edit", n), calm(w)
+        write(w / "node_modules/x/y"), write(w / ".venv/lib/z")
+    # As an editable install does it, and in a .venv that ignores itself.
+    inside = {"deep": "deploy/target/a/b/pkg", "own": ".venv/src/pkg"}
+    c = commit(repo(ws["deep"] / inside["deep"]), "mine")
+    write(ws["own"] / ".venv/.gitignore", "*\n"), repo(ws["own"] / inside["own"])
+    for n, at in inside.items():
+        same(kinds(answer(p, "remove", n, code=1)), {"ignored": [at + "/"]})
+        same(kinds(answer(p, "land", n, code=1)), {"ignored": [at + "/"]})
+    for args in ((), ("--yes",)):
+        doc = answer(p, "clean", *args)
+        same({w["name"]: kinds(w) for w in doc["kept"]}, {n: {"ignored": [at + "/"]} for n, at in inside.items()})
+        same([w["name"] for w in doc["finished"]], ["plain"])
+    done = answer(p, "remove", "deep", "--force")
+    same(kinds({"blockers": done["forced"]}), {"ignored": [inside["deep"] + "/"]})
+    answer(p, "restore", done["removed"]["id"])
+    same(git(ws["deep"] / inside["deep"], "rev-parse", "HEAD"), c)
+    # One that has a worktree elsewhere would break it by moving.
+    outside = worktree(ws["deep"] / inside["deep"], "outside", at=p / "outside")
+    same(kinds(answer(p, "remove", "deep", "--force", code=1))["nested"], [str(ws["deep"] / inside["deep"])])
+    git(outside, "status")

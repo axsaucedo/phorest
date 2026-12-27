@@ -84,6 +84,7 @@ pub fn against(facts: Facts, tree: &Tree, mode: Mode) -> Result<Vec<Blocker>, No
         return Err(format!("{REFTABLE}. git worktree remove deletes it, without a trash").into());
     }
     let mut found = facts.blockers;
+    facts::add(&mut found, facts::in_caches(&tree.path, &facts.caches));
     if mode == Mode::Clean {
         found.extend(recent(tree));
         if !facts.finished {

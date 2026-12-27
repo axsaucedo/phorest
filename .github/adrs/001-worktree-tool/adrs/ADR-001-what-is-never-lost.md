@@ -28,7 +28,7 @@ Before a removal the tool looks for these. Each one found is a **blocker**, with
 | `unknown` | a question above got no answer, for example `lsof` failed | no |
 | `recent` | only for `clean`: the reflog of its HEAD changed in the last 24 hours, so an agent we cannot see may be between two commits | not asked by `remove` |
 
-**Known caches** are folders, not links, that git ignores and that are named `target`, `node_modules`, `.venv` or `__pycache__`. They do not block. Everything else ignored counts as data. A `.venv` counts too when what ignores it is its own `.gitignore` with `*`. Such a folder inside another ignored folder does not matter: the outer folder is what is named.
+**Known caches** are folders, not links, that git ignores and that are named `target`, `node_modules`, `.venv` or `__pycache__`. They do not block. A repository inside one is named, as `ignored`, or as `nested` when it has worktrees elsewhere: an editable install clones into `.venv/src`, and somebody may have committed there. `remove`, `clean` and `land` look for that; `wtt list` does not, because a cache can hold a hundred thousand files. Everything else ignored counts as data. A `.venv` counts too when what ignores it is its own `.gitignore` with `*`. Such a folder inside another ignored folder does not matter: the outer folder is what is named.
 
 ## What a removal does
 

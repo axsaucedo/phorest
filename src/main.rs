@@ -713,6 +713,9 @@ fn clean(args: &Args) -> Result<(), Failure> {
     let mut touched: Vec<&Repo> = Vec::new();
     for ((repo, tree), mut facts) in trees.into_iter().zip(all).filter(|(_, f)| f.finished) {
         facts.blockers.extend(effects::recent(tree));
+        if facts.blockers.is_empty() {
+            facts::add(&mut facts.blockers, facts::in_caches(&tree.path, &facts.caches));
+        }
         if facts.blockers.is_empty() && args.yes {
             match effects::remove(&repo.common, &tree.path, &registered, Mode::Clean) {
                 Ok(r) => {

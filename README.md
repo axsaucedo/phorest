@@ -13,7 +13,7 @@ The repository is called phorest, and the program in it is `wtt`.
 ## What you need
 
 - A Mac. Linux is not tried.
-- git, zsh, lsof and du, which a Mac has. It was tested with git 2.54.0.
+- git and make, from Apple's command line tools (`xcode-select --install`). It was tested with git 2.54.0. zsh, lsof and du come with the Mac.
 - [Rust](https://rustup.rs) 1.85 or later, for edition 2024. It was tested with 1.95.
 - [uv](https://docs.astral.sh/uv/), which `make setup` uses to install what the checks read the screen with. The program itself does not need it.
 
@@ -80,6 +80,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 - `clean` keeps a finished worktree whose HEAD moved in the last 24 hours, since an agent that works there by absolute path cannot be seen.
 - `land` makes the merge commit that git would make, and knows of a conflict before it touches anything. Nothing is ever pushed.
 - Ctrl-C during a landing leaves nothing half done. Before main moves, everything is as it was. While git writes the files of main it is let finish, then `land` stops, names the commit and leaves the worktree, and a second `wtt land` ends it.
+- Ignored folders named `target`, `node_modules`, `.venv` or `__pycache__` count as caches. They do not stop a removal and are not named, but they go to the trash with the rest. Do not keep work in one.
 
 [adrs/safety.md](adrs/safety.md) has the whole rule, and its known limits.
 
@@ -98,12 +99,12 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 
 The checks are Python programs that drive the built `wtt` from outside, on throwaway repositories under `tmp/`, and each says where its answer comes from.
 
-On 27 December 2026, from a fresh clone on a loaded machine:
+On 27 December 2026, on a busy machine:
 
-- `make lint` passes.
-- `make test` passes 167 of its 168 checks, in 54 minutes. The one that fails is `screen_motion`, which times the 200 ms in which the selection moves and misses its time when the machine is busy.
+- `make lint` passes, from a fresh clone.
+- `make test` passes 167 of its 168 checks from a fresh clone, in 54 minutes. The one that failed is `screen_motion`. It times the 200 ms in which the selection moves, and it has failed before when the machine was busy.
 - Of the 168, 118 compare with git, du, lsof or zsh run at that moment, 10 with a published text, 1 with recorded output, and 39 hold only our own rule.
-- `make holdout` runs 283 more checks, written apart from the code from what the tool promises. All passed in the last full run, on the same day.
+- `make holdout` runs 283 more checks, written apart from the code from what the tool promises. All passed in their last full run, earlier that day. The code in `src/` has not changed since.
 
 ```sh
 make lint                 # formatting, clippy and FORBIDDEN.md

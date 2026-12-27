@@ -215,10 +215,11 @@ pub fn operations(admin: &Path) -> Vec<String> {
     let todo = fs::read_to_string(admin.join("sequencer/todo")).unwrap_or_default();
     let has = |f: &str| admin.join(f).exists();
     let all = [
+        // An autostash holds edits that were not committed. Only its file names them.
         ("rebase", has("rebase-merge") || (has("rebase-apply") && !has("rebase-apply/applying"))),
+        ("rebase autostash", has("rebase-merge/autostash") || has("rebase-apply/autostash")),
         ("am", has("rebase-apply/applying")),
         ("merge", has("MERGE_HEAD")),
-        // Edits that were not committed before the merge. Only this file names them.
         ("merge autostash", has("MERGE_AUTOSTASH")),
         // Between two of several commits there is only the list of what is left to do.
         ("cherry-pick", has("CHERRY_PICK_HEAD") || todo.starts_with("pick")),

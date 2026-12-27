@@ -18,7 +18,7 @@ Before a removal the tool looks for these. Each one found is a **blocker**, with
 | `ignored` | ignored files and folders that are not a known cache | yes |
 | `hidden` | files flagged `skip-worktree` or `assume-unchanged` that are on disk | yes |
 | `commits` | commits that no other local branch, no tag and not `origin`'s main has, unless the branch is finished. That includes commits left behind on a detached HEAD, which the HEAD reflog names, but not amended or rebased ones. Other remote branches do not count, since the local copy of one stays after it is deleted there | yes |
-| `operation` | a rebase, am, merge, cherry-pick, revert or bisect in progress, or edits that a merge put aside with autostash | yes |
+| `operation` | a rebase, am, merge, cherry-pick, revert or bisect in progress, or edits that a merge or a rebase put aside with autostash | yes |
 | `busy` | a program of this user has its folder or an open file in it, the caller's own shell included, but not git's own fsmonitor daemon, which a removal stops | no |
 | `locked` | the owner locked it | no |
 | `nested` | another registered worktree lies inside it, or a repository that has worktrees elsewhere | no |

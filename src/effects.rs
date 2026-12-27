@@ -493,7 +493,8 @@ fn keep(repo: &Repo, at: &Path, admin: &Path, note: &Note) -> Result<(), String>
         git::text(&list.ok_or("git for-each-ref failed")?).lines().map(String::from).collect();
     commits.extend(note.tip.clone());
     // git gc does not count what only these files name.
-    for file in ["MERGE_AUTOSTASH", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+    let stashes = ["MERGE_AUTOSTASH", "rebase-merge/autostash", "rebase-apply/autostash"];
+    for file in stashes.into_iter().chain(["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]) {
         let named = fs::read_to_string(admin.join(file)).unwrap_or_default().lines().map(String::from).collect();
         commits.extend(facts::still_there(at, named).ok_or("git rev-list failed")?);
     }

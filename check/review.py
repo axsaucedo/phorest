@@ -358,3 +358,23 @@ def fsmonitor():
     finally:
         for d in (r, w, *(in_trash(t) for t in answer(p, "trash")["trash"])):
             d.exists() and git(d, "fsmonitor--daemon", "stop", ok=False)
+
+
+@check("live", "the edits that a stopped rebase put aside are named and come back from the trash, also after gc, in both of git's ways to rebase")
+def rebase_autostash():
+    p = place("rebase_autostash")
+    r = repo(p / "r")
+    git(r, "switch", "-qc", "other"), write(r / "b.txt", "theirs\n"), git(r, "commit", "-qam", "theirs"), git(r, "switch", "-q", "main")
+    for way in ("merge", "apply"):
+        w = worktree(r, way)
+        write(w / "b.txt", "ours\n"), git(w, "commit", "-qam", "ours")
+        write(w / "a.txt", "not committed\n")
+        git(w, "rebase", "-q", f"--{way}", "--autostash", "other", ok=False)
+        stash = (r / f".git/worktrees/{way}/rebase-{way}/autostash").read_text().strip()
+        same(kinds(listed(p)[str(w)])["operation"], ["rebase", "rebase autostash"], way)
+        t = answer(p, "remove", way, "--force")["removed"]
+        attack(r)
+        assert not run_git_fails(r, "cat-file", "-e", stash), f"{way}: git gc deleted what the rebase had put aside"
+        answer(p, "restore", t["id"])
+        git(w, "rebase", "--abort")
+        same((w / "a.txt").read_text(), "not committed\n", way)

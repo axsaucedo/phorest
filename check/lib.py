@@ -134,7 +134,7 @@ def repo(path, main="main"):
 
 
 def worktree(r, name, *args, at=None, start="HEAD"):
-    """A linked worktree with a new branch of the same name, where the owner's rules put it."""
+    """A linked worktree with a new branch of the same name, in .github/worktrees of its repository."""
     path = at or r / ".github/worktrees" / name
     git(r, "worktree", "add", "-q", *(args or ("-b", name)), path, start)
     return path

@@ -36,7 +36,7 @@ Every command takes `--json`. Exit 0 is done, 1 is refused or failed, 2 is wrong
 
 Options may stand before or after the words, and `--` ends them. Wrong usage with `--json` is a JSON document too. All times are Unix seconds.
 
-A WORKTREE is a folder name, a branch, `REPO/NAME` or a path, exact. In names and branches letter case counts; in a path the file system decides, as it does for `cd`. The path may be relative, end in a slash or lead through a link; a folder inside a worktree is not the worktree. If several match, the command refuses and lists them. Only `go` takes a part of a name.
+A WORKTREE is a folder name, a branch, `REPO/NAME` or a path, exact. In names and branches letter case counts; in a path the file system decides, as it does for `cd`. The path may be relative, end in a slash or lead through a link; a folder inside a worktree is not the worktree. If several match, the command refuses and lists them. From inside a repository `remove --force` refuses a name or a branch that only another repository has, and says the `REPO/NAME` that takes it. Only `go` takes a part of a name.
 
 | Command | What it does | JSON |
 |---|---|---|

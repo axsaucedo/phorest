@@ -594,6 +594,14 @@ fn refused(no: No, text: &str, force: bool, json: bool) -> Failure {
     Failure(1, text.to_string() + &why.collect::<String>(), json!({ "blockers": blockers }))
 }
 
+/// Does only a name lead to it, from inside of another repository? Then somebody may mean one that is gone from there.
+fn is_elsewhere(repo: &Repo, tree: &Tree, word: &OsStr) -> bool {
+    let name = word.to_string_lossy();
+    let only_a_name = tree.name == name || tree.branch.as_deref() == Some(&name);
+    let here = || env::current_dir().ok().and_then(|d| git::discover(&d));
+    only_a_name && name != format!("{}/{}", repo.name(), tree.name) && here().is_some_and(|h| h != repo.common)
+}
+
 fn remove(args: &Args) -> Result<(), Failure> {
     let programs = facts::programs();
     let (repos, word) = (repos(None, true)?, &args.words[1]);
@@ -602,6 +610,12 @@ fn remove(args: &Args) -> Result<(), Failure> {
     let text = format!("{} is not removed", plain(&word.to_string_lossy()));
     let refused = |no| refused(no, &text, true, args.json);
     let (repo, tree) = to_remove(&repos, word)?;
+    if args.force && is_elsewhere(repo, tree, word) {
+        let (word, repo) = (plain(&word.to_string_lossy()), plain(&repo.name()));
+        let text =
+            format!("{word} is in the repository {repo}, not in this one. {repo}/{} means that one", plain(&tree.name));
+        return Err(Failure(1, text, json!({ "matches": [tree.path.to_string_lossy()] })));
+    }
     if !repo.trash.iter().any(|t| t.path == tree.path) {
         let facts = facts::facts(repo, tree, &registered, programs.as_ref());
         effects::against(facts, tree, mode).map_err(refused)?;

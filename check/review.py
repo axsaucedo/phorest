@@ -459,3 +459,19 @@ def trashed_in_the_future():
     same(answer(p, "remove", worktree(r, "x"))["purged"], [])
     same(answer(p, "trash", "--purge")["purged"], [])
     answer(p, "restore", t["id"])
+
+
+@check("rule", "remove --force from inside a repository does not take a name that only another repository has")
+def name_elsewhere():
+    p = place("name_elsewhere")
+    r, s = repo(p / "r"), repo(p / "s")
+    mine, other = worktree(r, "mine"), worktree(s, "w", "-b", "feat/w")
+    commit(other, "x")
+    for cwd in (r, mine):
+        for word in ("w", "feat/w"):
+            doc = answer(p, "remove", word, "--force", code=1, cwd=cwd)
+            assert "s/w" in doc["error"] and doc["matches"] == [str(other)], doc
+    assert other.exists()
+    # With the repository, by its path, from its own repository and from outside of all of them it is clear.
+    for word, cwd in (("s/w", r), (other, r), ("../s/.github/worktrees/w", r), ("w", s), ("w", p)):
+        answer(p, "restore", answer(p, "remove", word, "--force", cwd=cwd)["removed"]["id"])

@@ -884,7 +884,7 @@ def screen_silence():
             assert t.read(1.5) == b"", f"after {key!r}: {t.raw[-300:]}"
 
 
-ODD = ["a" * 200, "日本語の長い名前" * 6, f"e{chr(0x301)} accent", "two\nlines", "red\x1b[31m", "emoji 🌳🌲"]
+ODD = ["a" * 200, "日本語の長い名前" * 6, f"e{chr(0x301)} accent", "two\nlines", "red\x1b[31m", "emoji \U0001f333\U0001f332"]
 
 
 @check("rule", "long, wide and hostile names keep the frame straight at any size, also when the size changes under a panel")

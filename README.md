@@ -1,6 +1,4 @@
-<!-- banner -->
-
-# phorest
+<h1 align="center"><img src="docs/banner.png" alt="phorest: many git worktrees at once" width="820"></h1>
 
 Every git worktree of every repository, from one program. `wtt` lists them, says which are finished or blocked, makes, enters and lands them, and clears away the finished ones. Nothing that exists only in a worktree goes away without being named first, and what goes away can be brought back for 14 days.
 

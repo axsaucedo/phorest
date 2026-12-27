@@ -489,3 +489,22 @@ exec /usr/bin/git "$@"
 """)
     seen = listed(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})[str(w)]
     same((seen["state"], seen["finished"], kinds(seen)), ("unknown", False, {"commits": [c]}))
+
+
+@check("live", "new does not take a branch away when git did not say which commit it made it at")
+def new_without_tip():
+    p = place("new_without_tip")
+    r = repo(p / "r")
+    # Somebody commits to the new branch while git fails to make the worktree.
+    executable(p / "bin/git", f"""#!/bin/sh
+case "$*" in
+  *" rev-parse --verify refs/heads/x") exit 1;;
+  *" worktree add "*)
+    c=$(/usr/bin/git -C '{r}' commit-tree -p main -m mine 'main^{{tree}}')
+    /usr/bin/git -C '{r}' update-ref refs/heads/x $c; echo $c > '{p}/commit'; exit 1;;
+esac
+exec /usr/bin/git "$@"
+""")
+    doc = answer(p, "new", "x", code=1, cwd=r, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
+    same(git(r, "rev-parse", "--verify", "-q", "refs/heads/x", ok=False), (p / "commit").read_text().strip())
+    assert "the branch x stays" in doc["error"], doc

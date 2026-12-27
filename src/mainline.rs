@@ -434,9 +434,13 @@ fn make(repo: &Repo, path: &Path, name: &str, start: &str) -> Result<(), String>
         complain(&format!("the worktree is made, but its post-checkout hook failed: {}", plain(&why)));
         return Ok(());
     }
-    // Only if nobody has committed to it, and only folders that are empty.
-    let _ = run(&mut effect(&repo.dir, &["update-ref", "-d", &full, &tip]), None);
+    // Only folders that are empty, and the branch only if nobody has committed to it.
     new_folders.iter().for_each(|f| _ = fs::remove_dir(f));
+    if tip.is_empty() {
+        // For git no commit to compare with means any commit.
+        return Err(format!("{why}. git does not say where it is, so the branch {name} stays"));
+    }
+    let _ = run(&mut effect(&repo.dir, &["update-ref", "-d", &full, &tip]), None);
     Err(why)
 }
 

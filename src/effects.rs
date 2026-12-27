@@ -24,7 +24,7 @@ const TEMP: &str = "wtt-temp";
 /// Runs a git that changes something. It is made by `git::git`, whose ceiling keeps it out of the repository around the
 /// trash if a `.git` file is broken. None of these writes a file of the worktree or asks origin.
 fn run(c: &mut std::process::Command) -> Result<(), String> {
-    mainline::run(c, None)
+    mainline::run(mainline::apart(c), None)
 }
 
 /// One in the trash as the JSON shows it. ADR-002 calls it T.

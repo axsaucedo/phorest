@@ -99,6 +99,16 @@ pub fn effect<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Command {
     c
 }
 
+fn stopped() -> Result<(), String> {
+    if STOPPED.load(Ordering::Relaxed) { Err("stopped by a signal".into()) } else { Ok(()) }
+}
+
+/// Gives a command a session of its own. It is a group that can be stopped as a whole, it has no terminal to ask on, and
+/// Ctrl-C does not reach it: a git that dies while it writes files leaves half of them.
+pub fn apart(c: &mut Command) -> &mut Command {
+    unsafe { c.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) }
+}
+
 /// Runs a command to its end, or to the limit. The error is what it said. It writes to a file and not to a pipe, because
 /// a program that it leaves behind, such as a shared ssh connection, would keep a pipe open.
 pub fn run(c: &mut Command, limit: Option<Duration>) -> Result<(), String> {
@@ -107,8 +117,7 @@ pub fn run(c: &mut Command, limit: Option<Duration>) -> Result<(), String> {
     let file = fs::File::create(&said).map_err(|e| e.to_string())?;
     c.stdout(file.try_clone().map_err(|e| e.to_string())?).stderr(file);
     if limit.is_some() {
-        // A session of its own is a group that can be stopped as a whole, and it has no terminal to ask on.
-        unsafe { c.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+        apart(c);
     }
     let mut child = c.spawn().map_err(|e| format!("git does not start: {e}"))?;
     let ok = match limit {
@@ -119,11 +128,10 @@ pub fn run(c: &mut Command, limit: Option<Duration>) -> Result<(), String> {
                 if let Ok(Some(status)) = child.try_wait() {
                     break status.success();
                 }
-                let stopped = STOPPED.load(Ordering::Relaxed);
-                if stopped || start.elapsed() > limit {
+                if stopped().is_err() || start.elapsed() > limit {
                     end(&mut child);
-                    let after = format!("no answer after {} seconds", limit.as_secs());
-                    return Err(if stopped { "stopped by a signal".into() } else { after });
+                    stopped()?;
+                    return Err(format!("no answer after {} seconds", limit.as_secs()));
                 }
                 thread::sleep(Duration::from_millis(20));
             }
@@ -177,7 +185,7 @@ fn fetch(repo: &Repo) -> Option<Answer> {
     let mut c = effect(&repo.dir, &[&FETCH[..], &["--no-recurse-submodules", "origin"]].concat());
     let failed = run(&mut c, Some(FETCH_LIMIT)).err()?;
     // Whoever stops the program does not want it to go on with the last known state.
-    let result = if STOPPED.load(Ordering::Relaxed) { Outcome::Blocked } else { Outcome::Unreachable };
+    let result = if stopped().is_err() { Outcome::Blocked } else { Outcome::Unreachable };
     Some((result, Some(failed)))
 }
 
@@ -222,6 +230,9 @@ fn advance(common: &Path, repo: String, fetched: Option<Answer>) -> Update {
 /// file nor a ref has changed.
 pub fn move_main(repo: &Repo, commit: &str) -> Answer {
     let blocked = |why: String| (Outcome::Blocked, Some(why));
+    if let Err(why) = stopped() {
+        return blocked(why);
+    }
     let refs = repo.refs();
     let Some(main) = refs.main.as_ref().map(|m| &m.name).filter(|m| refs.branches.contains_key(*m)) else {
         return blocked("there is no local main".into());
@@ -245,7 +256,10 @@ pub fn move_main(repo: &Repo, commit: &str) -> Answer {
     let holders: Vec<&Tree> = repo.trees.iter().filter(|t| t.branch.as_ref() == Some(main)).collect();
     let done = match holders[..] {
         // Not update-ref: git then refuses when a rebase in some worktree holds main.
-        [] => run(&mut effect(&repo.dir, &[&FETCH[..], &[".", &format!("{commit}:refs/heads/{main}")]].concat()), None),
+        [] => {
+            let into = format!("{commit}:refs/heads/{main}");
+            run(apart(&mut effect(&repo.dir, &[&FETCH[..], &[".", &into]].concat())), None)
+        }
         [tree] => fast_forward(tree, commit),
         // Only one of the folders would move, and in the others the new work would look deleted.
         _ => Err(format!("{main} is checked out in two folders")),
@@ -264,7 +278,7 @@ fn fast_forward(tree: &Tree, commit: &str) -> Result<(), String> {
     let ask = format!("start\nupdate HEAD {commit}\nprepare\nabort\n");
     tell(&mut effect(&tree.path, &["update-ref", "--stdin"]), &ask)?;
     let merge = ["merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", commit];
-    run(&mut effect(&tree.path, &merge), None)
+    run(apart(&mut effect(&tree.path, &merge)), None)
 }
 
 /// One repository: its path, its main, how that went, and more about it.
@@ -473,15 +487,18 @@ pub fn land(args: &Args) -> Result<(), Failure> {
         }
     };
 
-    let done = effects::remove(common, &path, &registered, Mode::Plain).map_err(|no| match &commit {
-        None => refused(no, &format!("{name} is in main already, but it is not removed"), false, args.json),
-        Some(c) => {
-            let text = format!("{name} has landed as {}, but it is not removed", &c[..10]);
-            let mut failure = refused(no, &text, false, args.json);
-            failure.2["commit"] = json!(c);
-            failure
-        }
-    })?;
+    // Whoever stops it while main moves gets a whole main, and nothing after that.
+    let done = stopped().map_err(|e| e.into());
+    let done =
+        done.and_then(|()| effects::remove(common, &path, &registered, Mode::Plain)).map_err(|no| match &commit {
+            None => refused(no, &format!("{name} is in main already, but it is not removed"), false, args.json),
+            Some(c) => {
+                let text = format!("{name} has landed as {}, but it is not removed", &c[..10]);
+                let mut failure = refused(no, &text, false, args.json);
+                failure.2["commit"] = json!(c);
+                failure
+            }
+        })?;
     done.branch_stays.iter().for_each(|why| remark(why));
     let purged = purge_old(repo);
     if args.json {

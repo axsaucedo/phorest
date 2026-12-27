@@ -1,6 +1,6 @@
 # Situations for our checks
 
-At most 40 situations that matter to the 14 intents, collected on 2026-12-24 and written in our own words. The numbers in the headings are the intents of the portfolio page. Each line names where the idea comes from. The answer it gives is the behaviour we want, so it is our own rule until a check compares it with a live program.
+At most 40 situations that matter to the 14 intents, collected on 2026-12-24 and written in our own words. The numbers in the headings are those of the 14 intents. Each line names where the idea comes from. The answer it gives is the behaviour we want, so it is our own rule until a check compares it with a live program.
 
 Sources: lazygit (MIT), `pkg/integration/tests/worktree`, setups and descriptions read on a shallow clone. git (GPL-2.0), `t/t2400` to `t2407`, only the names of the scripts and the titles of their tests. worktrunk.dev, the pages switch, list, merge and remove, read through a page reader. No code is copied and none of it was run.
 

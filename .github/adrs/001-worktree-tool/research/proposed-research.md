@@ -4,7 +4,7 @@ Status: approved 2026-12-24 by the orchestrator, after a separate worker reviewe
 
 ## The question
 
-What is the smallest tool that shows, makes, lands, removes and restores worktrees across all repositories, and can never lose work? The portfolio page gives 14 intents and claims about git. This round checks the claims that version 1 rests on, each with a throwaway script, before anything is decided.
+What is the smallest tool that shows, makes, lands, removes and restores worktrees across all repositories, and can never lose work? The project starts from 14 intents and from claims about git. This round checks the claims that version 1 rests on, each with a throwaway script, before anything is decided.
 
 ## What exists
 

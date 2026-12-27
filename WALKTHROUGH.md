@@ -43,7 +43,7 @@ demo new
 
 ## Feature tour
 
-Each picture is a rendering of the program's real output, typed into a real zsh by `docs/walkthrough/render.py`, and not a photograph of a window. The pictures lie in `docs/walkthrough`. They have the colours of a ph pane, without the light that the shader of ph adds, and leave out the first line of each block. Most of them call the demo folder `~`, so your paths are longer. Your hashes, IDs and process numbers differ, and your prompt does too.
+Each picture is a rendering of the program's real output, typed into a real zsh by `docs/walkthrough/render.py`, and not a photograph of a window. The pictures lie in `docs/walkthrough`. They have the colours of a ph pane, without the light that the shader of ph adds, and leave out the first line of each block. Most of them call the demo folder `~`, so your paths are longer. They were drawn in a clone at `/private/tmp/phorest`, so the whole paths in three of them begin there. Your hashes, IDs and process numbers differ, and your prompt does too.
 
 ### 1. See every worktree on one screen
 

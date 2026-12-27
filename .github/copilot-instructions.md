@@ -22,7 +22,7 @@
 Run everything through `make`, which lists the targets.
 
 - `make setup` once, then `make build`.
-- `make lint` and `make test ONLY=word` before a commit; `make test` and `make holdout` before a change to `src/` is done. Each takes about 20 minutes.
+- `make lint` and `make test ONLY=word` before a commit; `make test` and `make holdout` before a change to `src/` is done. `make test` takes about 20 minutes on a quiet machine and an hour on a busy one.
 - `make walkthrough` after a change to what a command prints or the screen draws, in a clone whose path may be seen in the pictures.
 - The checks of the screen are timed, so do not run them at low priority. One that fails by a few milliseconds under load is run again alone.
 

@@ -32,7 +32,7 @@ walkthrough: build $(PYTHON) ## draw the pictures of WALKTHROUGH.md and the film
 test: build $(PYTHON) ## run the checks in check/, or only the matching ones: make test ONLY=busy
 	@$(PYTHON) check/run.py $(ONLY)
 
-holdout: build $(PYTHON) ## run the checks that the builder does not see
+holdout: build $(PYTHON) ## run the checks in holdout/, which are written apart from the code
 	@$(PYTHON) holdout/run.py
 
 lint: ## formatting, clippy, and the list of what may not be borrowed

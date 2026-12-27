@@ -937,7 +937,7 @@ def size():
 
 
 # Pinned although it is no answer of wtt: git's start is most of the time of a list, and one more question for each
-# worktree is seen by nobody until the owner waits for 170 of them. Fewer calls are welcome, more need a reason.
+# worktree is seen by nobody until somebody has very many of them. Fewer calls are welcome, more need a reason.
 @check("rule", "a list starts git only so often for each worktree, and most questions once for a repository")
 def git_calls():
     p, tools = place("git_calls"), place("git_calls_tools")

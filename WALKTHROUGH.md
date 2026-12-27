@@ -2,7 +2,7 @@
 
 ## What it is
 
-`wtt` shows every git worktree of all your repositories in one place, and creates, enters, lands and clears them away. It is for somebody who runs many agents, each in a worktree of its own, and loses sight of which are finished. Its promise is that nothing that exists only in a worktree goes away without being named, and that what goes away can be brought back for 14 days. It is checked against `git`, `du` and `lsof` run live beside it: 166 checks, and 283 more that were written apart from the code.
+`wtt` shows every git worktree of all your repositories in one place, and creates, enters, lands and clears them away. It is for somebody who runs many agents, each in a worktree of its own, and loses sight of which are finished. Its promise is that nothing that exists only in a worktree goes away without being named, and that what goes away can be brought back for 14 days. It is checked against `git`, `du` and `lsof` run live beside it: 168 checks, and 283 more that were written apart from the code.
 
 ## How it is built
 
@@ -349,7 +349,7 @@ eval "$(wtt shell)"
 
 ## If something looks wrong
 
-From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 166, in about 20 minutes:
+From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 168, in about 20 minutes on a quiet machine:
 
 ```sh
 make test ONLY=remove

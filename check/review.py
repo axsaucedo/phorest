@@ -4,7 +4,7 @@ import os
 import subprocess
 
 import lib
-from effects import attack, calm, files, in_trash, note, run_git_fails
+from effects import age, attack, calm, files, in_trash, note, run_git_fails
 from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, wtt
 
 
@@ -448,3 +448,14 @@ def old_date():
     git(r, "merge", "-q", "--no-ff", "--no-edit", "w")
     assert " 1700000000 " in (r / ".git/worktrees/w/logs/HEAD").read_text().splitlines()[-1], "the fixture"
     same([kinds(k) for k in answer(p, "clean", "--yes")["kept"]], [{"recent": ["its HEAD moved 0 hours ago"]}])
+
+
+@check("rule", "what went to the trash at a time that is still to come is not purged by its age")
+def trashed_in_the_future():
+    p = place("trashed_in_the_future")
+    r = repo(p / "r")
+    t = answer(p, "remove", worktree(r, "w"))["removed"]
+    age(t, -400)
+    same(answer(p, "remove", worktree(r, "x"))["purged"], [])
+    same(answer(p, "trash", "--purge")["purged"], [])
+    answer(p, "restore", t["id"])

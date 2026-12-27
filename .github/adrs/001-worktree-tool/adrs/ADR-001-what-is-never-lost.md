@@ -58,5 +58,7 @@ Both write into the main checkout, so the rule holds there too. They only fast-f
 - Commits that only a branch's own reflog knows go when the branch goes, unless the worktree's HEAD reflog has them too. That one stays with the trash.
 - `clean` takes the time of the last move of a HEAD from its reflog. A commit made with an old `GIT_COMMITTER_DATE` in a worktree that is older than a day does not count as a move. The worktree is still only taken when it is finished and nothing blocks, and it is in the trash for 14 days.
 - A forced removal that is killed before it answers has not named what it forced. The worktree is in the trash for 14 days all the same.
+- The 14 days go by the clock of the machine. If it jumps ahead, the next removal purges what looks old enough. What was removed at a time that is still to come is kept.
+- The trash lies in the git folder. Whoever deletes the repository deletes its trash too, also that of worktrees that lay outside of it, and a new clone has none.
 - A folder that is taken out of the trash by hand, not with `wtt restore`, loses its index and reflogs at the purge.
 - `git reflog expire --expire=now --all`, run by hand, takes amended commits out of the trash as it does everywhere.

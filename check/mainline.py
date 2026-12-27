@@ -3,13 +3,16 @@
 Somebody else really pushes to a bare repository that both twins call origin. Then wtt runs in one and git in the other.
 """
 
+import fcntl
 import hashlib
 import json
 import os
+import pty
 import re
 import shutil
 import signal
 import subprocess
+import termios
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1022,6 +1025,90 @@ def land_killed_writing():
         time.sleep(0.05)
     time.sleep(0.2)
     same((land(p)["commit"], len(merges(r)), git(r, "status", "--porcelain")), (None, 1, ""))
+
+
+@check("live", "Ctrl-C in a terminal while git writes the files of main leaves main whole, and a second run ends the landing")
+def land_ctrl_c():
+    p = cloned("land_ctrl_c")
+    r = p / "r"
+    w = worktree(r, "w")
+    commit(w, "a-new"), commit(w, "slow"), commit(w, "z-new")
+    want = files(w)
+    git(r, "config", "filter.slow.smudge", f"touch '{p}/reached'; while [ ! -e '{p}/go' ]; do sleep 0.1; done; cat")
+    write(r / ".git/info/attributes", "slow filter=slow\n")
+    main, side = pty.openpty()
+
+    def own():  # as a program that a shell has started in the foreground
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    x = subprocess.Popen([lib.WTT, "land", "w", "--json"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdin=side, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=own)
+    try:
+        end = time.time() + 60
+        while not (p / "reached").exists():
+            assert x.poll() is None and time.time() < end
+            time.sleep(0.05)
+        os.write(main, b"\x03")
+        os.read(main, 100)  # the ^C that it shows. On macOS a program does not end before somebody has read that.
+        time.sleep(0.5)
+    finally:
+        write(p / "go")
+        out, err = x.communicate(timeout=60)
+        os.close(main), os.close(side)
+    same((git(r, "status", "--porcelain"), (r / ".git/index.lock").exists()), ("", False), "main is whole")
+    same({f: files(r).get(f) for f in want}, want)
+    doc = json.loads(out)
+    same((x.returncode, doc["commit"], merges(r)), (1, git(r, "rev-parse", "main"), [doc["commit"]]), err)
+    assert "signal" in doc["error"] and files(w) == want, doc
+    same((land(p)["commit"], len(merges(r)), w.exists()), (None, 1, False))
+
+
+@check("live", "Ctrl-C at any git call of a landing leaves main as it was or whole, and a second run ends it with one merge commit")
+def land_ctrl_c_anywhere():
+    base = cloned("land_ctrl_c_anywhere")
+    write(base / "r/b.txt", "edited\n")
+    w = worktree(base / "r", "w")
+    commit(w, "new"), commit(w, "a.txt", lib.LINES.replace("line 3\n", "mine\n"))
+    push(base, {"theirs": "x\n"})
+    q = twin_of(base)
+    plain_land(q)
+    want = state(q)
+
+    def pressed(p, at, when):
+        """Runs land in a group of its own and presses at this call. What is in that group dies of it, as at a terminal."""
+        for name, real in (("git", "/usr/bin/git"), ("lsof", "/usr/sbin/lsof")):
+            executable(p / "bin" / name, f"""#!/bin/sh
+echo "{name} $(printf '%s ' "$@" | tr '\\n' ' ')" >> '{p}/calls'
+[ $(wc -l < '{p}/calls') -eq {at} ] || exec {real} "$@"
+[ {when} = before ] && kill -INT -$PPID
+{real} "$@"; code=$?
+[ {when} = after ] && kill -INT -$PPID
+exit $code
+""")
+        env = {**lib.ENV, **DATES, "WTT_ROOT": str(p), "PATH": f"{p}/bin:{lib.ENV['PATH']}", "WTT_JOBS": "1"}
+        x = subprocess.run([lib.WTT, "land", "w", "--json"], cwd=p, env=env, stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True, timeout=60)
+        return x, (p / "calls").read_text().splitlines()
+
+    x, calls = pressed(moved(base, place("land_ctrl_c_0")), 0, "never")
+    same(x.returncode, 0, x.stderr)
+    points = [(i + 1, when) for i, c in enumerate(calls) if re.search(CHANGING, c) for when in ("before", "after")]
+    assert any("merge --ff-only" in calls[at - 1] for at, _ in points), calls
+
+    def one(point):
+        at, when = point
+        p = moved(base, place(f"land_ctrl_c_{at}_{when}"))
+        r, what = p / "r", f"pressed {when} {calls[at - 1]!r}"
+        pressed(p, at, when)
+        same((git(r, "status", "--porcelain"), (r / ".git/index.lock").exists()), (" M b.txt", False), what)
+        t = land_again(p, what)
+        same(len(merges(r)), 1, what)
+        answer(p, "trash", "--purge", "--days", "0")
+        assert purged(t), what
+        same(differ(state(p), want), {}, what)
+        shutil.rmtree(p)
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(one, points))
 
 
 @check("live", "the merge commit is signed when commit.gpgSign says so, as git merge signs it, and nothing moves when the signer fails")

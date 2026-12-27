@@ -475,3 +475,17 @@ def name_elsewhere():
     # With the repository, by its path, from its own repository and from outside of all of them it is clear.
     for word, cwd in (("s/w", r), (other, r), ("../s/.github/worktrees/w", r), ("w", s), ("w", p)):
         answer(p, "restore", answer(p, "remove", word, "--force", cwd=cwd)["removed"]["id"])
+
+
+@check("rule", "when git names a main but no commit of it, no branch counts as finished")
+def main_without_commit():
+    p = place("main_without_commit")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    c = commit(w, "mine")
+    executable(p / "bin/git", f"""#!/bin/sh
+case "$*" in *"%(symref)"*) echo "refs/remotes/origin/HEAD {c} refs/remotes/origin/gone";; esac
+exec /usr/bin/git "$@"
+""")
+    seen = listed(p, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})[str(w)]
+    same((seen["state"], seen["finished"], kinds(seen)), ("unknown", False, {"commits": [c]}))

@@ -377,6 +377,8 @@ fn state(repo: &Repo, tree: &Tree) -> State {
     let reflog = reflog(repo, branch);
     let each: Vec<State> = (0..main.tips.len()).map(|m| state_against(repo, main, m, tip, &reflog)).collect();
     match each[..] {
+        // Of no main at all nothing is known, and all() would say yes below.
+        [] => State::Unknown,
         [one] => one,
         [a, b] if a == b => a,
         // A merge here and a squash there: both mains have the work.

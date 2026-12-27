@@ -167,7 +167,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         let _ = run(&mut git(&path, &["fsmonitor--daemon", "stop"]));
     }
     let programs = facts::programs();
-    let forced = match against(facts::facts(&repo, tree, registered, programs.as_ref()), tree, mode) {
+    let mut forced = match against(facts::facts(&repo, tree, registered, programs.as_ref()), tree, mode) {
         Ok(forced) => forced,
         Err(no) => {
             unlock()?;
@@ -199,8 +199,16 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
             return Err(undo(No::Blocked(vec![Blocker { kind: "unknown".into(), names }])));
         }
     }
+    // And what somebody who is nowhere near wrote by its whole path in that time is named too.
+    match point(admin, &at, &note).and_then(|()| facts::loose(&at)) {
+        Ok(late) => {
+            if facts::add(&mut forced, late) && mode != Mode::Force {
+                return Err(undo(No::Blocked(forced)));
+            }
+        }
+        Err(e) => return Err(undo(e.into())),
+    }
     let changed = || -> Result<(), String> {
-        point(admin, &at, &note)?;
         keep(&repo, &at, admin, &note)?;
         if let Some(head) = note.head.as_ref().filter(|_| note.attached) {
             run(&mut git(&at, &["update-ref", "--no-deref", "HEAD", head, head]))?;

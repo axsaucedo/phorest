@@ -78,7 +78,7 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
     let head = tree.head.as_ref().and_then(|h| repo.commit(h));
     // With a diverged main the numbers are those against the local one.
     let (behind, ahead) = head.as_ref().and_then(|c| c.against.first().copied()).unzip();
-    let status = tree.admin.as_ref().map_or(Err(String::new()), |_| status(&tree.path));
+    let status = tree.admin.as_ref().map_or(Err(String::new()), |_| status(&tree.path, "none"));
     let count =
         |f: fn(&Status) -> &Vec<String>| status.as_ref().ok().filter(|s| s.missed.is_none()).map(|s| f(s).len());
     let caches = status.iter().flat_map(|s| &s.caches).map(|c| tree.path.join(c)).collect();
@@ -126,6 +126,16 @@ pub fn in_caches(tree: &Path, caches: &[PathBuf]) -> Vec<Blocker> {
     let nested = nested.iter().map(|r| r.to_string_lossy().into_owned()).collect();
     let ignored = ignored.iter().map(|r| format!("{}/", r.strip_prefix(tree).unwrap_or(r).display())).collect();
     [("nested", nested), ("ignored", ignored)].map(|(kind, names)| Blocker { kind: kind.into(), names }).into()
+}
+
+/// The files in a worktree that git does not have. Without submodules: in the trash their way to their git folder is cut.
+pub fn loose(path: &Path) -> Result<Vec<Blocker>, String> {
+    let s = status(path, "all")?;
+    if let Some(why) = s.missed {
+        return Err(format!("git status says {why}"));
+    }
+    let all = [("changed", s.changed), ("untracked", s.untracked), ("ignored", s.ignored)];
+    Ok(all.into_iter().map(|(kind, names)| Blocker { kind: kind.into(), names }).collect())
 }
 
 /// Puts those names to the ones that are there already. Were any of them new?
@@ -428,10 +438,11 @@ pub struct Status {
 
 /// Spike 1 shows why each of these settings is overridden: every one of them can hide a file.
 /// The error is the last line that git said.
-fn status(path: &Path) -> Result<Status, String> {
+fn status(path: &Path, skip_submodules: &str) -> Result<Status, String> {
     let args = "-c core.fileMode=true -c core.trustctime=true -c core.checkStat=default \
-                status --porcelain=v2 -z --untracked-files=all --ignored=matching --ignore-submodules=none";
-    let o = git(path, &args.split_whitespace().collect::<Vec<_>>()).output();
+                status --porcelain=v2 -z --untracked-files=all --ignored=matching";
+    let skip = format!("--ignore-submodules={skip_submodules}");
+    let o = git(path, &args.split_whitespace().chain([&*skip]).collect::<Vec<_>>()).output();
     let o = o.map_err(|e| e.to_string())?;
     let said = text(&o.stderr);
     if !o.status.success() {
@@ -630,7 +641,7 @@ pub fn changes(repo: &Repo, tree: &Tree, patch: bool) -> Result<Changes, &'stati
     let split = |c: &[u8]| text(c).split_once(' ').map(|(c, s)| Commit { commit: c.into(), subject: s.into() });
     let commits = log.split(|b| *b == 0).filter_map(split).collect();
 
-    let status = status(&tree.path).map_err(|_| "git status failed")?;
+    let status = status(&tree.path, "none").map_err(|_| "git status failed")?;
     let failed = "git diff failed";
     // git diff writes to the index it reads, also with --no-optional-locks, so it gets a copy.
     let temp = Temp::new().ok_or("no temporary folder can be made")?;

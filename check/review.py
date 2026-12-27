@@ -408,3 +408,32 @@ def repository_in_cache():
     outside = worktree(ws["deep"] / inside["deep"], "outside", at=p / "outside")
     same(kinds(answer(p, "remove", "deep", "--force", code=1))["nested"], [str(ws["deep"] / inside["deep"])])
     git(outside, "status")
+
+
+@check("live", "a file that somebody writes between the last look and the move keeps the worktree, and with --force it is named")
+def written_meanwhile():
+    p = place("written_meanwhile")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    commit(w, "mine"), git(r, "merge", "-q", "--no-ff", "--no-edit", "w"), calm(w)
+    # An agent that stands elsewhere writes by absolute path, after git status has answered. ls-files comes after it.
+    executable(p / "bin/git", f"""#!/bin/sh
+case "$*" in *" ls-files -v "*) [ -e '{r}/.git/worktrees/w/locked' ] && echo x > '{w}/late' && echo x >> '{w}/a.txt';; esac
+exec /usr/bin/git "$@"
+""")
+    env, late = {"PATH": f"{p}/bin:{lib.ENV['PATH']}"}, {"changed": ["a.txt"], "untracked": ["late"]}
+
+    def again():
+        (w / "late").unlink(), git(w, "restore", "a.txt")
+
+    same(kinds(answer(p, "remove", "w", code=1, env=env)), late)
+    same((git(w, "status", "--porcelain"), git(w, "branch", "--show-current")), (" M a.txt\n?? late", "w"), "put back")
+    same((listed(p)[str(w)]["state"], answer(p, "trash")["trash"]), ("merged", []))
+    again()
+    same([kinds(k) for k in answer(p, "clean", "--yes", env=env)["kept"]], [late])
+    again()
+    write(w / "before")
+    done = answer(p, "remove", "w", "--force", env=env)
+    same(kinds({"blockers": done["forced"]}), {"changed": ["a.txt"], "untracked": ["before", "late"]})
+    answer(p, "restore", done["removed"]["id"])
+    same(git(w, "status", "--porcelain"), " M a.txt\n?? before\n?? late")

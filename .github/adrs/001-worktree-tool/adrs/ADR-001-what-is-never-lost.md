@@ -34,7 +34,7 @@ Before a removal the tool looks for these. Each one found is a **blocker**, with
 
 It never deletes. It moves the whole folder, caches included, into the trash, `worktree-trash/ID` in the common git folder, and deletes the branch name. What `--force` passed is named in the answer. The trashed worktree stays registered with git, so `git gc` keeps its index, its commits and its reflog, and what only private refs or an autostash hold is held by us ([spike 4](../research/spikes/04-trash.md)).
 
-- Checks run again right before the move, and the look for programs runs once more after it. If somebody came in between, the worktree goes back.
+- Checks run again right before the move, and the look for programs and for files that are only here runs once more after it. If somebody came in or wrote something in between, the worktree goes back. With `--force` such a file is named with the others.
 - The branch is deleted only if it still points at the commit that was checked and no other worktree has it by then.
 - The old path is kept relative to the repository, so a repository that was moved or copied restores into itself and never into another one.
 - A repository that keeps its refs in the reftable format is refused, since a restore there is not exact.

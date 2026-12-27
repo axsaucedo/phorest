@@ -1,4 +1,4 @@
-"""Makes the pictures of WALKTHROUGH.md: ROOT/.venv/bin/python ROOT/docs/walkthrough/render.py [NAME ...]
+"""Makes the pictures of WALKTHROUGH.md: .venv/bin/python docs/walkthrough/render.py [NAME ...]
 
 It builds the demo world, opens one zsh in a pseudo terminal, types the tour into it from the first step to the last, and
 draws what is on the terminal after each. Every line it types has to stand in WALKTHROUGH.md, so the text cannot drift
@@ -24,8 +24,7 @@ from screen import ENTER, ESCAPE, Terminal
 DEMO = ROOT / "tmp/demo"
 SIZE = 110, 30
 PROMPT = "demo % "
-# The text names the checkout on the Mac of the owner. This script may run in another one.
-text = (ROOT / "WALKTHROUGH.md").read_text().replace("worktree-tool", str(ROOT))
+text = (ROOT / "WALKTHROUGH.md").read_text()
 
 
 class Real(pyte.Screen):
@@ -80,7 +79,7 @@ class Tour(Terminal):
 
     def begin(self):
         """The first line of every block, and an empty terminal after it."""
-        self.type(f"source {HERE}/demo.zsh")
+        self.type("demo")
         self.press("\x0c")
         self.quiet()
 
@@ -150,8 +149,9 @@ def main():
     env |= {"HOME": str(DEMO), "TMPDIR": "/tmp", "PH_PANE": "x", "PS1": PROMPT.replace("%", "%%")}
     env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "COLORTERM": "truecolor", "ZDOTDIR": str(DEMO)}
     lib.ENV = env
-    with Tour(DEMO, "/bin/zsh", "-f", "-i", size=SIZE, cwd="/", env={}) as t:
+    with Tour(DEMO, "/bin/zsh", "-f", "-i", size=SIZE, cwd=ROOT, env={}) as t:
         t.quiet()
+        t.type("source docs/walkthrough/demo.zsh")
         try:
             tour(t)
         finally:

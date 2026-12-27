@@ -2,7 +2,7 @@
 
 ## What it is
 
-`wtt` shows every git worktree of all your repositories in one place, and creates, enters, lands and clears them away. It is for somebody who runs many agents, each in a worktree of its own, and loses sight of which are finished. Its promise is that nothing that exists only in a worktree goes away without being named, and that what goes away can be brought back for 14 days. It is checked against `git`, `du` and `lsof` run live beside it: 166 checks, and 283 more by a worker who never saw the code.
+`wtt` shows every git worktree of all your repositories in one place, and creates, enters, lands and clears them away. It is for somebody who runs many agents, each in a worktree of its own, and loses sight of which are finished. Its promise is that nothing that exists only in a worktree goes away without being named, and that what goes away can be brought back for 14 days. It is checked against `git`, `du` and `lsof` run live beside it: 166 checks, and 283 more that were written apart from the code.
 
 ## How it is built
 
@@ -16,27 +16,29 @@ There is no database, no settings file, no daemon and no cache. Nothing is ever 
 
 ## Set up
 
-This uses the checkout that is on this Mac, `worktree-tool`. You need git, Rust (`cargo`) and `uv`, which are here. On another machine, run `git clone https://github.com/axsaucedo/worktree-tool.git` and put its path in the place of this one.
-
-Every block below can be pasted into any zsh, in any folder. In a ph pane it shows the look of ph. This one builds the program in about 25 seconds, a minute or two the first time, and makes the demo in 4 seconds:
+You need a Mac with git, zsh, Rust (`cargo`) and [uv](https://docs.astral.sh/uv/). Clone the repository and stand in its root:
 
 ```sh
-make -C worktree-tool setup build
-sh docs/walkthrough/demo.sh
+git clone https://github.com/axsaucedo/phorest.git
+cd phorest
 ```
 
-The demo is three small repositories with eight worktrees in `tmp/demo`. Each block of the tour begins with a line that points the shell at it:
+This builds the program, in a minute or two the first time, makes the demo in 4 seconds, and points this zsh at it:
 
 ```sh
+make setup build
+sh docs/walkthrough/demo.sh
 source docs/walkthrough/demo.zsh
 ```
 
-That line sets the `PATH`, `WTT_ROOT` and the function `wtt` for this shell only, and goes to `tmp/demo/Programming/shop`. Running it twice does no harm.
+The demo is three small repositories with eight worktrees in `tmp/demo` of the clone. The last line sets the `PATH`, `WTT_ROOT` and the functions `wtt` and `demo` for this shell only, and goes to the repository `shop` of the demo, which is `$WTT_ROOT/shop`. Running it twice does no harm. In a new shell, run it again from the root of the clone.
+
+Each block of the tour begins with `demo`, which goes back to `$WTT_ROOT/shop` from any folder. In a pane of ph (phactory), a terminal multiplexer for agents, the program shows the look of ph.
 
 The tour changes the demo as it goes. To see a step once more as in its picture, make the demo anew:
 
 ```sh
-sh docs/walkthrough/demo.sh
+demo new
 ```
 
 ## Feature tour
@@ -48,7 +50,7 @@ Each picture is a rendering of the program's real output, typed into a real zsh 
 `q` leaves the screen.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt
 ```
 
@@ -63,7 +65,7 @@ wtt
 On the screen, press `?`. Escape closes it. Move with `j` and `k` or the arrows and watch the bar glide.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt
 ```
 
@@ -78,7 +80,7 @@ wtt
 On the screen, type `/pay`.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt
 ```
 
@@ -93,7 +95,7 @@ wtt
 On the screen, type `/pay` and press Enter. The screen ends, your shell stands in that worktree, and git says on which branch.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt && git branch --show-current
 ```
 
@@ -108,7 +110,7 @@ wtt && git branch --show-current
 On the screen, move to `payment` and press `d`. Escape closes the panel.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt
 ```
 
@@ -123,7 +125,7 @@ wtt
 On the screen, move to `payment`, press `x`, then `y`. Then Escape and `q`.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt
 ```
 
@@ -136,20 +138,20 @@ wtt
 ### 7. The same list as text
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt list --size
 ```
 
 ![The list of worktrees as a table in a frame, with sizes](docs/walkthrough/07-list.svg)
 *`wtt list --size`, in a terminal of 110 by 30.*
 
-- **Right:** the same rows as on the screen. `robot-arm` takes 38M, as `du -sh tmp/demo/Programming/work/factory/.github/worktrees/robot-arm` says too.
+- **Right:** the same rows as on the screen. `robot-arm` takes 38M, as `du -sh $WTT_ROOT/work/factory/.github/worktrees/robot-arm` says too.
 - **Broken:** it differs from the screen.
 
 ### 8. Start new work
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt new coupons
 wtt go coup
 git status
@@ -159,14 +161,14 @@ git status
 *The three commands, in a terminal of 110 by 30.*
 
 - **Right:** a new worktree with a branch `coupons` from an up to date main, and you are in it.
-- **Broken:** it lies outside of `tmp/demo/Programming/shop/.github/worktrees`, or `git -C tmp/demo/Programming/shop status` shows a new folder.
+- **Broken:** it lies outside of `$WTT_ROOT/shop/.github/worktrees`, or `git -C $WTT_ROOT/shop status` shows a new folder.
 
 ### 9. Jump by a part of the name
 
 From any repository into any other. The last command matches three on purpose.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt go dark
 git branch --show-current
 wtt go ar
@@ -183,7 +185,7 @@ wtt go ar
 `--patch` adds the lines themselves.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt go dark
 wtt diff payment
 ```
@@ -199,7 +201,7 @@ wtt diff payment
 A `sleep` plays the agent here. It starts in `robot-arm`, and you leave it there.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt go robot
 sleep 600 &
 wtt go dark
@@ -218,7 +220,7 @@ kill $!
 This prints more than 30 lines, so scroll up for the first ones.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt remove payment
 wtt remove payment --force
 wtt trash
@@ -239,7 +241,7 @@ git status --short --ignored
 ### 13. Clear away what is finished
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt clean
 wtt clean --yes
 ```
@@ -253,7 +255,7 @@ wtt clean --yes
 ### 14. Bring main up to date everywhere
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt update
 ```
 
@@ -261,12 +263,12 @@ wtt update
 *`wtt update`, in a terminal of 110 by 30.*
 
 - **Right:** `site` moves by one commit. `factory` cannot, and it names the file whose edit is in the way. That edit is untouched.
-- **Broken:** it says nothing about `factory`, or `tmp/demo/Programming/work/factory/prices.txt` has lost the line `nuts 2`.
+- **Broken:** it says nothing about `factory`, or `$WTT_ROOT/work/factory/prices.txt` has lost the line `nuts 2`.
 
 ### 15. Land a branch
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt land receipts
 git --no-pager log --graph --oneline -5
 ```
@@ -282,7 +284,7 @@ git --no-pager log --graph --oneline -5
 Every command takes `--json`.
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 wtt list --json | python3 -m json.tool | head -24
 ```
 
@@ -295,7 +297,7 @@ wtt list --json | python3 -m json.tool | head -24
 ### 17. See the look outside of ph, and without it
 
 ```sh
-source docs/walkthrough/demo.zsh
+demo
 (unset PH_PANE; wtt list)
 NO_COLOR=1 wtt list
 ```
@@ -306,7 +308,7 @@ NO_COLOR=1 wtt list
 - **Right:** the first turns through purple, blue and pink, for terminals without the shader of ph. The second has no colour and no frame, as in a pipe.
 - **Broken:** the second one still has colour.
 
-The keys `n`, `c`, `u`, `l` and `t` do steps 8 and 12 to 15 from the screen. Each says what it will do and waits for `y`. `l` is only there for a worktree with work to land. Escape closes a panel, and leaves the screen when none is open. When you are done, close the shell and delete the demo:
+The keys `n`, `c`, `u`, `l` and `t` do steps 8 and 12 to 15 from the screen. Each says what it will do and waits for `y`. `l` is only there for a worktree with work to land. Escape closes a panel, and leaves the screen when none is open. When you are done, close the shell and delete the demo, from the root of the clone:
 
 ```sh
 rm -rf tmp/demo
@@ -314,24 +316,23 @@ rm -rf tmp/demo
 
 ## Try it on your own things
 
-It has never been run on your real repositories. Begin with what only reads. The first line leaves the demo, if this shell is still in it:
+Begin with what only reads. Open a new shell in the root of the clone, so that nothing points at the demo:
 
 ```sh
-unset WTT_ROOT; cd /
-target/release/wtt list
-target/release/wtt clean
+./target/release/wtt list
+./target/release/wtt clean
 ```
 
-- **It reads** every repository below `~/Programming` and the one you stand in. It does not look for a repository inside another one, and does not show those without worktrees. Set `WTT_ROOT` to look in one folder only. Expect some seconds with many worktrees.
+- **It reads** every repository below `~/Programming` and the one you stand in. Set `WTT_ROOT` to look in other folders. It does not look for a repository inside another one, and does not show those without worktrees. Expect some seconds with many worktrees.
 - **These two write nothing.** `clean` without `--yes` only shows what it would take and what it would keep.
 - **Look for a mistake in `clean`:** is a worktree on the list to go whose work you still need? If so, stop there, that is a fault.
-- **The first change:** `target/release/wtt remove NAME` on one finished worktree. It moves the folder into the `.git` folder of its repository and deletes the local branch. `target/release/wtt restore NAME` undoes both.
-- **Until it is purged** a removed worktree still takes its disk space. After 14 days the next removal in that repository deletes it for good. `target/release/wtt trash --purge --days 0` does so at once, for every repository, and cannot be undone.
+- **The first change:** `./target/release/wtt remove NAME` on one finished worktree. It moves the folder into the `.git` folder of its repository and deletes the local branch. `./target/release/wtt restore NAME` undoes both.
+- **Until it is purged** a removed worktree still takes its disk space. After 14 days the next removal in that repository deletes it for good. `./target/release/wtt trash --purge --days 0` does so at once, for every repository, and cannot be undone.
 - `wtt update` reaches furthest: it fetches from the real remotes of every repository, also of those that `wtt list` does not show, and moves your local main forward. `wtt land` merges into your local main. No command undoes these two. Neither pushes.
-- **To have `wtt` in every shell,** add the lines of this block to `~/.zshrc` yourself. Then Enter on the screen changes the folder. Pasted, it holds for one shell:
+- **To have `wtt` in every shell,** install it into `~/.cargo/bin` and add the second line to your `~/.zshrc`. Then Enter on the screen changes the folder:
 
 ```sh
-export PATH="target/release:$PATH"
+cargo install --path . --locked
 eval "$(wtt shell)"
 ```
 
@@ -343,17 +344,17 @@ eval "$(wtt shell)"
 - Repositories in git's reftable format are refused, since a restore there would not be exact.
 - The hooks `pre-merge-commit` and `commit-msg` do not run when a branch lands. It says so if there is one.
 - An agent that works in a worktree by absolute path, without standing in it, cannot be seen. That is why `clean` waits 24 hours.
-- Agent states show only when it runs in ph. The checks use a stand-in for ph, so the marks beside a real agent are yours to see first.
-- Only you can judge the look under ph's shader, and whether the motion feels right.
+- Agent states show only when it runs in ph. The checks use a stand-in for ph, so the marks beside a real agent are not tried.
+- No check can judge the look under the shader of ph, or whether the motion feels right.
 
 ## If something looks wrong
 
-This runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 166, in about 20 minutes:
+From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 166, in about 20 minutes:
 
 ```sh
-make -C worktree-tool test ONLY=remove
+make test ONLY=remove
 ```
 
-The checks are in `check`, and those of the separate worker in `holdout`, with `make -C worktree-tool holdout`.
+The checks are in `check/`. Those in `holdout/` were written apart from the code, from what the tool promises, and run with `make holdout`.
 
-Read `.github/adrs/001-worktree-tool/adrs/ADR-001-what-is-never-lost.md` first: it says what counts as lost work and what stops a removal. After that, `src/facts.rs` decides what is in the way and `src/effects.rs` moves things.
+Read [ADR-001](.github/adrs/001-worktree-tool/adrs/ADR-001-what-is-never-lost.md) first: it says what counts as lost work and what stops a removal. After that, `src/facts.rs` decides what is in the way and `src/effects.rs` moves things.

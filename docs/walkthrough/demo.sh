@@ -3,9 +3,13 @@
 # Run it again to start over. Nothing outside of ./tmp/demo is read or written.
 set -eu
 
-demo=$(dirname "$0")/../../tmp/demo
+root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd -P)
+# What follows empties the folder, so it must be this one and not what a link points at.
+for d in "$root/tmp" "$root/tmp/demo"; do
+	[ ! -L "$d" ] || { echo "$d is a link, and the demo would empty what it points at: nothing done" >&2; exit 1; }
+done
+demo=$root/tmp/demo
 mkdir -p "$demo"
-demo=$(CDPATH= cd -- "$demo" && pwd -P)
 # Whoever runs this may stand in the old demo, and git does not work in a folder that is gone.
 cd /
 # A trashed worktree can hold folders that are not writable.

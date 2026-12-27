@@ -112,11 +112,13 @@ pub fn recent(tree: &Tree) -> Option<Blocker> {
     Some(Blocker { kind: "recent".into(), names: vec![name] })
 }
 
-/// The time in the last line of a reflog, or that of the file if it is older: `git gc` writes the file again.
+/// The newest time in a reflog, or that of the file if it is older: `git gc` writes the file again. Not that of the last
+/// line, since a commit can be given an old date and git takes that one here too.
 fn last_move(log: &Path) -> Option<i64> {
     let changed = fs::metadata(log).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     let text = git::text(&fs::read(log).ok()?);
-    let last: i64 = text.lines().last()?.split('\t').next()?.rsplit(' ').nth(1)?.parse().ok()?;
+    let time = |l: &str| l.split('\t').next()?.rsplit(' ').nth(1)?.parse::<i64>().ok();
+    let last = text.lines().filter_map(time).max()?;
     Some(last.min(changed.as_secs() as i64))
 }
 

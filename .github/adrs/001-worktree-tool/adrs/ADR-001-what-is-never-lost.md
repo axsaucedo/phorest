@@ -56,6 +56,7 @@ Both write into the main checkout, so the rule holds there too. They only fast-f
 - An edit hidden by a clean filter and an empty folder are not named. They are in the trash.
 - A program of another user, and an agent that works by absolute path from another folder, are not seen. The tool says "no program seen", never "not in use".
 - Commits that only a branch's own reflog knows go when the branch goes, unless the worktree's HEAD reflog has them too. That one stays with the trash.
+- `clean` takes the time of the last move of a HEAD from its reflog. A commit made with an old `GIT_COMMITTER_DATE` in a worktree that is older than a day does not count as a move. The worktree is still only taken when it is finished and nothing blocks, and it is in the trash for 14 days.
 - A forced removal that is killed before it answers has not named what it forced. The worktree is in the trash for 14 days all the same.
 - A folder that is taken out of the trash by hand, not with `wtt restore`, loses its index and reflogs at the purge.
 - `git reflog expire --expire=now --all`, run by hand, takes amended commits out of the trash as it does everywhere.

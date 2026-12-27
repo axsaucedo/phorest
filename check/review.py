@@ -437,3 +437,14 @@ exec /usr/bin/git "$@"
     same(kinds({"blockers": done["forced"]}), {"changed": ["a.txt"], "untracked": ["before", "late"]})
     answer(p, "restore", done["removed"]["id"])
     same(git(w, "status", "--porcelain"), " M a.txt\n?? before\n?? late")
+
+
+@check("live", "a commit with an old date in a worktree made just now does not make it look old to clean")
+def old_date():
+    p = place("old_date")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    write(w / "x"), git(w, "add", "x"), git(w, "commit", "-qm", "x", env={"GIT_COMMITTER_DATE": "1700000000 +0000"})
+    git(r, "merge", "-q", "--no-ff", "--no-edit", "w")
+    assert " 1700000000 " in (r / ".git/worktrees/w/logs/HEAD").read_text().splitlines()[-1], "the fixture"
+    same([kinds(k) for k in answer(p, "clean", "--yes")["kept"]], [{"recent": ["its HEAD moved 0 hours ago"]}])

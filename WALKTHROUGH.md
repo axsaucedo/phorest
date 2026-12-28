@@ -16,7 +16,7 @@ There is no database, no settings file, no daemon and no cache. Nothing is ever 
 
 ## Set up
 
-You need a Mac with git, zsh, Rust (`cargo`) and [uv](https://docs.astral.sh/uv/). Clone the repository and stand in its root:
+You need a Mac with git, zsh and Rust (`cargo`). Clone the repository and stand in its root:
 
 ```sh
 git clone https://github.com/axsaucedo/phorest.git
@@ -26,7 +26,7 @@ cd phorest
 This builds the program, in a minute or two the first time, makes the demo in 4 seconds, and points this zsh at it:
 
 ```sh
-make setup build
+make build
 sh docs/walkthrough/demo.sh
 source docs/walkthrough/demo.zsh
 ```

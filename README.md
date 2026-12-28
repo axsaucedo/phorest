@@ -47,7 +47,7 @@ That puts `wtt` into `~/.cargo/bin`. For `wtt go` and Enter on the screen to cha
 eval "$(wtt shell)"
 ```
 
-It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` names, separated by colons, and in the repository you stand in. If your code lies elsewhere, set `WTT_ROOT` first, or the list is nearly empty and does not say why. `wtt list` and `wtt clean` only read, so begin with those.
+It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` names, separated by colons, and in the repository you stand in. If your code lies elsewhere, set `WTT_ROOT` first, or the list is nearly empty and does not say why. `wtt list` and `wtt clean` only read, so begin with those. They run git in every repository they find, and git follows the settings in its `.git` folder, which can name programs. So keep a `.git` folder that somebody else made, as from an unpacked archive, out of these folders.
 
 ## What works
 

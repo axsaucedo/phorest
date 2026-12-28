@@ -255,6 +255,11 @@ pub fn restore(common: &Path, path: &Path) -> Result<(PathBuf, Option<String>), 
     Ok((to, on.or_else(|| tree.note.clone().and_then(|n| n.branch).filter(|_| !attached))))
 }
 
+/// One word for the shell, in a command that a person copies out of a message.
+fn quoted(word: impl std::fmt::Display) -> String {
+    format!("'{}'", word.to_string().replace('\'', r"'\''"))
+}
+
 /// The branch that HEAD is on, None if it is detached.
 fn on_branch(admin: &Path) -> Option<String> {
     let head = fs::read(admin.join("HEAD")).ok()?;
@@ -296,18 +301,19 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
     if let Some(branch) = &note.branch {
         let other = now.is_some() && now != note.tip.as_ref() && !(on_it && note.tip.is_some());
         if other && (in_bin || attach) {
-            let repo = repo.path.display();
+            let (repo, old) = (quoted(repo.path.display()), quoted(branch));
             return Err(format!(
                 "the branch {branch} is at another commit now. Give that one another name with \
-                 git -C '{repo}' branch -m '{branch}' NEW-NAME, then run this again"
+                 git -C {repo} branch -m {old} NEW-NAME, then run this again"
             ));
         }
         let holds = |t: &&Tree| t.path != tree.path && t.admin.is_some() && t.branch.as_ref() == Some(branch);
         if let Some(other) = repo.trees.iter().find(holds).filter(|_| !note.shared && (in_bin || attach)) {
             let at = other.path.display();
             return Err(format!(
-                "the branch {branch} is checked out in {at} now. Let go of it with git -C '{at}' switch --detach, \
-                 then run this again"
+                "the branch {branch} is checked out in {at} now. Let go of it with git -C {} switch --detach, \
+                 then run this again",
+                quoted(&at)
             ));
         }
         // Two names that differ only in case share one file on this disk, and git does not always notice.
@@ -317,8 +323,9 @@ fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
         if let Some(other) = refs.keys().find(clash) {
             return Err(format!(
                 "git cannot have the branch {branch} beside the branch {other}. Rename that one with \
-                 git -C '{}' branch -m '{other}' NEW-NAME, then run this again",
-                repo.path.display()
+                 git -C {} branch -m {} NEW-NAME, then run this again",
+                quoted(repo.path.display()),
+                quoted(other)
             ));
         }
     }

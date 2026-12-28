@@ -479,6 +479,29 @@ def restore_refused():
     same({k: v for k, v in whole(r, w).items() if k.startswith("file ")}, {k: v for k, v in want.items() if k.startswith("file ")})
 
 
+@check("live", "the command that a refused restore names does what it says, also with a quote in the folder and in the branch")
+def named_command():
+    p = place("named_command")
+    r = repo(p / "it's")
+    odd = "x';touch${IFS}MARKER;'"
+    git(r, "worktree", "add", "-q", "-b", odd, p / "w")
+    commit(p / "w", "work")
+    id = answer(p, "remove", "w", "--force")["removed"]["id"]
+    paste = p / "paste"
+    paste.mkdir()
+
+    def follow():
+        said = answer(p, "restore", id, code=1)["error"]
+        line = re.search(r"git -C .*(?:NEW-NAME|--detach)", said, re.S)[0]
+        done = subprocess.run(["sh", "-c", line], cwd=paste, env=lib.ENV, capture_output=True, text=True)
+        same((done.returncode, os.listdir(paste)), (0, []), (line, done.stderr))
+
+    git(r, "branch", odd, "main"), follow(), git(r, "branch", "-qD", "NEW-NAME")
+    git(r, "branch", odd + "/deeper"), follow(), git(r, "branch", "-qD", "NEW-NAME")
+    git(r, "worktree", "add", "-q", "-b", odd, p / "it's too", trash(p)[0]["head"]), follow()
+    answer(p, "restore", id)
+
+
 # The state that git ends in
 
 

@@ -655,7 +655,8 @@ def commit_blockers():
         tree = git(ws[n], "rev-parse", "HEAD^{tree}")
         extra[n] = git(ws[n], "commit-tree", "-m", "mine", "-p", "HEAD", tree)
         git(ws[n], "update-ref", "refs/worktree/mine", extra[n])
-    git(ws["rebasing"], "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False)
+    # By another committer, since within one second git would give the same commit again.
+    git(ws["rebasing"], "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False, env={"GIT_COMMITTER_NAME": "again"})
 
     log = lambda *refs: set(git(r, "log", "--format=%H", *refs).split())
     base = log("main")

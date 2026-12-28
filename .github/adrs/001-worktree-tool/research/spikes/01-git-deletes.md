@@ -86,7 +86,7 @@ C names the hidden edits exactly, but it hashes every file, costs more than ten 
 
 - Never call `git worktree remove` as the safety check. Run A, `ls-files -v` and `rev-list` first, and refuse on anything that is not a known cache.
 - The filter case shows that a list can never be complete. Moving the whole folder to the trash is the real protection, and the list is what the user is told.
-- An ignored folder must be checked for a linked worktree inside it. The owner's own layout, `.github/worktrees/` in an ignored folder, makes that possible. `git worktree list` gives the paths to compare.
+- An ignored folder must be checked for a linked worktree inside it. A layout with `.github/worktrees/` in an ignored folder makes that possible. `git worktree list` gives the paths to compare.
 - The branch reflog goes with the branch. A commit that was reset away survives the removal of the worktree, but not the deletion of the branch.
 - Submodules: plain git refuses, even when clean. With `--force` a commit made inside the submodule is gone.
 - A locked worktree is refused, also with one `--force`.

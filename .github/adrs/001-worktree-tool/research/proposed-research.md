@@ -26,7 +26,7 @@ Each is one script in `spikes/` with a short note beside it: the hypothesis, the
 
 4. **Trash and restore.** Move the folder aside, keep the commit, put it back. Do index, staged changes, ignored files, modes, links, times, a rebase in progress and a detached HEAD come back? Which is simplest: `git worktree move` to a trash folder, or a plain rename plus `git worktree repair`? Before restoring, attack the trash: `git worktree prune`, `git gc --prune=now`, and a new worktree with the same branch name and path.
 5. **In use.** What does `lsof` see (a shell's folder, an open file, another user's process), how long does it take, and how does it fail? What does `ph ls --json` add? Tell "nothing found" from "lsof failed", resolve links in paths, and look at an agent that edits by absolute path from another folder.
-6. **Speed.** The time to list about 170 repositories with 160 worktrees with parallel git calls, measured on generated ones, on this loaded machine. The owner's own are only read, with `GIT_OPTIONAL_LOCKS=0`, and only totals are written down. `merge-tree --write-tree` writes objects, so it never runs there.
+6. **Speed.** The time to list many repositories and worktrees with parallel git calls, measured on generated ones. A folder with many real repositories is only read, with `GIT_OPTIONAL_LOCKS=0`, and only the times are written down. `merge-tree --write-tree` writes objects, so it never runs there.
 7. **Landing and updating.** `git merge` and a fast-forward overwrite ignored files that the incoming commits track: is that so, and what stops it? Also a dirty main checkout, main checked out elsewhere or nowhere, a conflict, and a failure between the merge and the removal.
 
 ## Done when

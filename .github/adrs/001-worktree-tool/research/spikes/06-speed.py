@@ -12,7 +12,7 @@ SKIP = {"node_modules", "target", ".venv", "venv", "__pycache__", "Library", ".c
 SAFE = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "filter.lfs.clean=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
 PLAIN = ["status", "--porcelain=v2", "--branch", "-z"]
 FULL = PLAIN + ["--untracked-files=all", "--ignored=matching"]
-REPOS, OWNERS, LINKED = 40, 6, 38        # the shape of 170 repositories, 25 with 160 linked worktrees, divided by 4.25
+REPOS, OWNERS, LINKED = 40, 6, 38        # small enough for a quick run
 
 
 def git(cwd, *a):

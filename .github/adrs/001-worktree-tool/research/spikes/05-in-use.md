@@ -16,8 +16,8 @@ One call lists everything, `lsof -nP -w -F pcLfn`, and we keep the paths that eq
 | Shell script inside, own folder outside | the script |
 | Shell in the sibling folder `w2` | not seen, as it should be |
 | Program that opens, writes and closes by absolute path | **not seen**, 0 of 10 looks |
-| Processes of other users | **not seen**, 0 of 208. Asking for pid 1 gives exit 1 and no message |
-| My own processes alive during the whole call | 743 of 743 |
+| Processes of other users | **not seen**. Asking for pid 1 gives exit 1 and no message |
+| My own processes alive during the whole call | all of them |
 
 After the folder is renamed, `lsof` shows the same processes under the new path.
 
@@ -35,13 +35,13 @@ After the folder is renamed, `lsof` shows the same processes under the new path.
 | `+D`, no such folder | 1 | none | a warning |
 | `+D`, no such folder, with `-w` | 1 | none | the usage text |
 | Bad option | 1 | none | yes |
-| Everything | 0 | about 50,000 lines | none |
+| Everything | 0 | the full list | none |
 
 With `+D` the exit code says nothing: it is 1 in every case we tried, also when it finds something. The full list gives 0, and always holds the process that asked.
 
 ## Time
 
-Seconds, three runs, load 263 on 10 cores.
+Seconds, three runs, under heavy load.
 
 | Call | Times |
 | --- | --- |
@@ -55,7 +55,7 @@ Seconds, three runs, load 263 on 10 cores.
 
 `ph ls --json` took 0.12 seconds. It is a list with one object per pane: `pane`, `parent`, `tab`, `tab_name`, `folder`, `program`, `kind`, `session`, `state`, `message`, `shell`, `focused`, `temporary`, `zoomed`. The states seen were `working`, `idle`, `done` and `none`. So ph adds a name and a state for the pane, which `lsof` cannot. It has no process id, so a pane can only be matched by its folder.
 
-None of the 19 panes had a folder with `/worktrees/` in it, though this worker was working in such a worktree at that moment. An agent that sits in the main checkout and works by absolute path is invisible to both.
+An agent that sits in the main checkout and works in a worktree by absolute path is invisible to both: the folder of its pane is the main checkout.
 
 **Verdict.** Holds for my own processes that sit in the folder or hold a file open. It cannot see an agent that works by absolute path, nor other users.
 

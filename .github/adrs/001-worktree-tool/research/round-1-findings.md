@@ -15,7 +15,7 @@ Seven spikes, each with a script and a note in [spikes](spikes/). The gate was: 
 - `merge-tree` alone calls a reverted merge, an empty commit and a new branch finished.
 - `git merge --no-ff` overwrites ignored files in main's checkout, and `--no-overwrite-ignore` does nothing for it. It works for a fast-forward, so landing makes the merge commit first and then fast-forwards.
 - `git branch -d` deletes a branch that is in no main if its upstream has it.
-- The page's 170 repositories and 158 worktrees are 151 and 167 today. A full list takes seconds, not an instant, so the screen has to fill in.
+- A full list of many repositories takes seconds, not an instant, so the screen has to fill in.
 
 **Not seen by anything**
 

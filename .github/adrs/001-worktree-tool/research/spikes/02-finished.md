@@ -57,7 +57,7 @@ Each one is needed. Without 1, a new branch that was fast-forwarded to a later m
 
 **What it misses:** a landed branch whose lines main changed again later. That is a conflict, for squash, rebase and merge commit alike. It also misses a branch with no reflog or a reflog that lost its first line, and work committed on a detached HEAD before the branch was made. By the same logic it misses a branch made from a remote branch with no local commit since, which we did not run.
 
-We expect the merge commit miss to be common, since the owner lands with merge commits. There the commits themselves are safe, because `git merge-base --is-ancestor <branch> <main>` proves that main holds them. Our proposal: show such a branch as "merged", let a removal by name go ahead without force, and keep it out of the bulk clean-up. That needs the `commit` entry from 1 as well, or a new branch counts as merged. The ADR has to decide this.
+We expect the merge commit miss to be common in a repository that lands with merge commits. There the commits themselves are safe, because `git merge-base --is-ancestor <branch> <main>` proves that main holds them. Our proposal: show such a branch as "merged", let a removal by name go ahead without force, and keep it out of the bulk clean-up. That needs the `commit` entry from 1 as well, or a new branch counts as merged. The ADR has to decide this.
 
 **git cherry** is no help. It lists nothing for a new branch, misses every squash of two commits, and says "all in" for a rebase merge that was reverted. **One patch for the whole diff** says yes for a squash that was reverted.
 

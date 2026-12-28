@@ -13,10 +13,10 @@ Before a removal `facts::blockers` looks for what is only in that worktree. Each
 | `changed` | tracked files edited, staged, deleted or in conflict; a submodule that moved or is dirty | yes |
 | `submodule` | a submodule that is set up here, or was and whose git folder is still there | yes |
 | `untracked` | files git does not know | yes |
-| `ignored` | ignored files and folders that are not a known cache | yes |
+| `ignored` | ignored files and folders that are not a known cache, and a repository inside a cache | yes |
 | `hidden` | files flagged `skip-worktree` or `assume-unchanged` that are on disk | yes |
 | `commits` | commits that no other local branch, no tag and not the main of `origin` has, unless the branch is finished; commits left on a detached HEAD count | yes |
-| `operation` | a rebase, am, merge, cherry-pick, revert or bisect in progress, or an autostash | yes |
+| `operation` | a rebase, am, merge, cherry-pick, revert or bisect in progress, or edits that a merge or a rebase put aside with autostash | yes |
 | `busy` | a program of this user has its folder or an open file in it, the shell of the caller included | no |
 | `locked` | somebody locked it with `git worktree lock` | no |
 | `nested` | another worktree lies inside it, or a repository that has worktrees elsewhere | no |
@@ -36,7 +36,7 @@ Why: the local copy of a remote branch stays after the branch is deleted there, 
 
 ## Known caches do not block, and go to the trash with the rest
 
-A folder that git ignores and that is named `target`, `node_modules`, `.venv` or `__pycache__` is no blocker. Everything else ignored is data. The whole folder moves to the trash, caches included.
+A folder that git ignores and that is named `target`, `node_modules`, `.venv` or `__pycache__` is no blocker, wherever it lies. A repository inside one is, since an editable install clones into `.venv/src` and somebody may have committed there. `remove`, `clean` and `land` look for that. `wtt list` does not, because a cache can hold a hundred thousand files, so a worktree can look free in the list and be refused. Everything else ignored is data. The whole folder moves to the trash, caches included.
 
 Why: one rule without exceptions is simpler and safer than deleting caches at once. The price is that disk is freed 14 days late, or at once with `wtt trash --purge --days 0`.
 
@@ -44,7 +44,7 @@ Why: one rule without exceptions is simpler and safer than deleting caches at on
 
 `effects.rs` moves the folder to `worktree-trash/ID` in the common git folder and deletes the branch name. The worktree stays registered with git and locked, and the lock reason says how to put it back, so `git gc` keeps its index, commits and reflog. There is no state of our own.
 
-- The checks run again right before the move, and the look for programs once more after it. If somebody came in between, the worktree goes back.
+- The checks run again right before the move, and the look for programs and for files that are only here once more after it. If somebody came in or wrote something in between, the worktree goes back. With `--force` such a file is named with the others.
 - The branch is deleted only if it still points at the commit that was checked and no other worktree has it.
 - The reflog of the branch is copied into the git folder of the worktree first, since git deletes it with the branch and a restored branch would otherwise no longer count as finished.
 - The old path is kept relative to the repository, so a repository that was moved or copied restores into itself.
@@ -70,6 +70,8 @@ A purge takes trash older than 14 days. It runs at the end of `remove`, `clean` 
 
 `clean` keeps a finished worktree whose HEAD moved in the last 24 hours, as kind `recent`. `remove` does not wait.
 
+The time is the newest date in the reflog of its HEAD, and not the time of that file, since `git gc` writes the file again.
+
 Why: an agent that works in a worktree by absolute path, without standing in it, cannot be seen.
 
 ## Main only moves forward, and never over a file
@@ -84,6 +86,9 @@ Why: a git that dies while it writes files leaves half of them. The price is tha
 
 ## Known limits
 
+- A commit made with an old `GIT_COMMITTER_DATE` in a worktree older than a day does not count as a move for `clean`. The worktree is still only taken when it is finished and nothing blocks.
+- The 14 days go by the clock of the machine. If it jumps ahead, the next removal purges what looks old enough. What was removed at a time that is still to come is kept.
+- The trash lies in the git folder. Whoever deletes the repository deletes its trash too, also that of worktrees outside of it, and a new clone has none.
 - An edit hidden by a clean filter and an empty folder are not named. They are in the trash.
 - A program of another user is not seen. The tool says "no program seen", never "not in use".
 - Commits that only the reflog of a branch knows go when the branch goes, unless the HEAD reflog of the worktree has them too.

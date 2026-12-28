@@ -78,7 +78,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 - `clean` keeps a finished worktree whose HEAD moved in the last 24 hours, since an agent that works there by absolute path cannot be seen.
 - `land` makes the merge commit that git would make, and knows of a conflict before it touches anything. Nothing is ever pushed.
 - Ctrl-C during a landing leaves nothing half done. Before main moves, everything is as it was. While git writes the files of main it is let finish, then `land` stops, names the commit and leaves the worktree, and a second `wtt land` ends it.
-- Ignored folders named `target`, `node_modules`, `.venv` or `__pycache__` count as caches. They do not stop a removal and are not named, but they go to the trash with the rest. Do not keep work in one.
+- Ignored folders named `target`, `node_modules`, `.venv` or `__pycache__` count as caches. They do not stop a removal and are not named, but they go to the trash with the rest. Only a git repository inside one is named. Do not keep work in one.
 
 [adrs/safety.md](adrs/safety.md) has the whole rule, and its known limits.
 

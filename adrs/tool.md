@@ -36,7 +36,7 @@ Why: a miss costs a removal by name, a false yes could cost work. So the rule mi
 
 Exit 0 is done, 1 is refused or failed, 2 is wrong usage. With `--json` exactly one JSON document goes to stdout, and a failure is `{"error": TEXT}` with the blockers or matches. A value that could not be found out is `null`, never 0 or empty. `wtt --help` lists the commands, and `src/main.rs` holds the types that are written.
 
-A worktree is named by its folder name, branch, `REPO/NAME` or path, exact. If several match, the command refuses and lists them. Only `go` takes a part of a name.
+A worktree is named by its folder name, branch, `REPO/NAME` or path, exact. If several match, the command refuses and lists them. From inside a repository `remove --force` refuses a name or a branch that only another repository has, and says the `REPO/NAME` that takes it. Only `go` takes a part of a name.
 
 ## New worktrees live in .github/worktrees
 

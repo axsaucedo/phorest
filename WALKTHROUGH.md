@@ -349,7 +349,7 @@ eval "$(wtt shell)"
 
 ## If something looks wrong
 
-From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 168, in about 20 minutes on a quiet machine:
+From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 176, in about 20 minutes on a quiet machine:
 
 ```sh
 make test ONLY=remove

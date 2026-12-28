@@ -313,8 +313,10 @@ def screen_filter():
     shop, api = repo(p / "Shop"), repo(p / "api")
     w = worktree(shop, "login", "-b", "feat/Form")
     worktree(shop, "cart"), worktree(api, "login"), worktree(api, "日本", "-b", "japan")
-    names = lambda t: [l.split()[0] for l in re.findall(r"│[ ▌](\S.*)", t.text()) if not l.startswith("/")]
+    # Only the list: below it stand the details of the selected one, as soon as they are read.
+    names = lambda t: [l.split()[0] for l in re.findall(r"│[ ▌](\S.*)", t.text().split("├")[0]) if not l.startswith("/")]
     with Prompt(p) as t:
+        t.until(lambda: t.selected() and "reading" not in t.text())
         t.until(lambda: len(names(t)) == 4)
         # Letters that are commands elsewhere are only letters here.
         for text, want in {"FORM": ["login"], "x": [], "shop/": ["cart", "login"], "本": ["日本"], "jap": ["日本"]}.items():

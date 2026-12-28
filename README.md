@@ -13,17 +13,17 @@ The repository is called phorest, and the program in it is `wtt`.
 - A Mac. Linux is not tried.
 - git and make, from Apple's command line tools (`xcode-select --install`). It was tested with git 2.54.0. zsh, lsof and du come with the Mac.
 - [Rust](https://rustup.rs) 1.85 or later, for edition 2024. It was tested with 1.95.
-- [uv](https://docs.astral.sh/uv/), which `make setup` uses to install what the checks read the screen with. The program itself does not need it.
+- For the checks only, [uv](https://docs.astral.sh/uv/): `make setup` uses it to install what they read the screen with.
 
 ## Try it
 
 ```sh
 git clone https://github.com/axsaucedo/phorest.git
 cd phorest
-make setup build
+make build
 ```
 
-The first build takes a minute or two. Then make a small world of three throwaway repositories with eight worktrees in `tmp/demo`, and point this zsh at it:
+The first build fetches the crates and takes a minute or two. Then make a small world of three throwaway repositories with eight worktrees in `tmp/demo`, and point this zsh at it:
 
 ```sh
 sh docs/walkthrough/demo.sh

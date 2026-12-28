@@ -134,7 +134,7 @@ def tour(t):
         ("08-new", "wtt new coupons", "wtt go coup", "git status"),
         ("09-go", "wtt go dark", "git branch --show-current", "wtt go ar"),
         ("10-diff", "wtt go dark", "wtt diff payment"),
-        ("11-busy", "wtt go robot", "sleep 600 &", "wtt go dark", "wtt remove robot-arm --force", "kill $!"),
+        ("11-busy", "wtt go robot", "sleep 600 &", "wtt go dark", "wtt remove factory/robot-arm --force", "kill $!"),
         ("12-trash", "wtt remove payment", "wtt remove payment --force", "wtt trash"),
         ("13-restore", "wtt restore payment", "wtt go payment", "git status --short --ignored"),
         ("14-clean", "wtt clean", "wtt clean --yes"),

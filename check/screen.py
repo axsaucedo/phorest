@@ -858,7 +858,9 @@ def screen_motion():
             way = [(place_of(f, DEEP) - a) * sign for f in t.film]
             same(way, sorted(way), "it never goes back")
             between = [w for w in way if 0 < w < len(keys)]
-            assert len(between) >= 3 and took > 0.15, (way, took)
+            # 200 ms along 1 - (1 - t)^4, but a row has only 98 cells to turn: the last of them turns before the time is up.
+            last = 0.2 * (1 - (1 / (98 * len(keys))) ** 0.25)
+            assert len(between) >= 3 and took > last, (way, took, last)
             # The curve is over half of the way after 0.16 of the time.
             assert sorted(way)[len(way) // 2] > len(keys) / 2, way
 

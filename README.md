@@ -97,12 +97,12 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 
 The checks are Python programs that drive the built `wtt` from outside, on throwaway repositories under `tmp/`, and each says where its answer comes from.
 
-On 27 December 2026, on a busy machine:
+On 28 December 2026, on a machine that did other work too:
 
 - `make lint` passes, from a fresh clone.
-- `make test` passes 167 of its 168 checks from a fresh clone, in 54 minutes. The one that failed is `screen_motion`. It times the 200 ms in which the selection moves, and it has failed before when the machine was busy.
-- Of the 168, 118 compare with git, du, lsof or zsh run at that moment, 10 with a published text, 1 with recorded output, and 39 hold only our own rule.
-- `make holdout` runs 283 more checks, written apart from the code from what the tool promises. All passed in their last full run, earlier that day. The code in `src/` has not changed since.
+- `make test` has 176 checks, and from a fresh clone all of them passed. Two needed a second run. `screen_motion` times the 200 ms in which the selection moves: it fails at low priority and passes alone. In `commit_blockers` a test repository could lack a commit when the machine was quick, which is mended.
+- Of the 176, 123 compare with git, du, lsof or zsh run at that moment, 10 with a published text, 1 with recorded output, and 42 hold only our own rule.
+- `make holdout` runs 283 more checks, written apart from the code from what the tool promises. All of them passed.
 
 ```sh
 make lint                 # formatting, clippy and FORBIDDEN.md

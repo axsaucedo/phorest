@@ -205,7 +205,7 @@ demo
 wtt go robot
 sleep 600 &
 wtt go dark
-wtt remove robot-arm --force
+wtt remove factory/robot-arm --force
 kill $!
 ```
 
@@ -213,6 +213,7 @@ kill $!
 *The five commands, in a terminal of 110 by 30.*
 
 - **Right:** `--force` does not help, and it names `sleep` with its number.
+- You stand in another repository, so `--force` wants the name of its repository too. With `robot-arm` alone it refuses, and says the name to type.
 - **Broken:** `robot-arm` is removed while the program runs.
 
 ### 12. Remove, look into the trash, and get it back

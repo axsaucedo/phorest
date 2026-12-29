@@ -10,7 +10,7 @@ It is for somebody who runs many agents, each in a worktree of its own, and lose
 
 - A Mac. Linux is not tried.
 - git and make, from Apple's command line tools (`xcode-select --install`). It was tested with git 2.54.0. zsh, lsof and du come with the Mac.
-- [Rust](https://rustup.rs) 1.85 or later, for edition 2024. It was tested with 1.95.
+- [Rust](https://rustup.rs) 1.90 or later. It was tested with 1.95.
 - For the checks only, [uv](https://docs.astral.sh/uv/): `make setup` uses it to install what they read the screen with.
 
 ## Try it

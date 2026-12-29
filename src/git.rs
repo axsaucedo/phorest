@@ -215,7 +215,7 @@ fn program() -> &'static Path {
     GIT.get_or_init(|| {
         let folders = env::var_os("PATH").unwrap_or_default();
         let first = env::split_paths(&folders).map(|d| d.join("git")).find(|g| g.exists());
-        let looks_up = cfg!(target_os = "macos") && first.is_some_and(|g| g == *"/usr/bin/git");
+        let looks_up = cfg!(target_os = "macos") && first.is_some_and(|g| g == Path::new("/usr/bin/git"));
         let real = if looks_up { read(Command::new("/usr/bin/xcrun").args(["--find", "git"])) } else { None };
         real.map(|p| path(&p)).filter(|p| p.is_file()).unwrap_or("git".into())
     })

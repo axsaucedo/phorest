@@ -66,7 +66,7 @@ Why: every step can be stopped and run again, so a process that dies leaves the 
 
 ## Only a purge deletes, and only in the trash
 
-A purge takes trash older than 14 days. It runs at the end of `remove`, `clean` and `land` in the repositories they touched, and `phorest trash --purge [--days N]` runs it everywhere. It says what it purged. What a program still uses is not purged, and nothing is when `lsof` gives no answer.
+A purge takes trash older than 14 days. It runs at the end of `remove`, `clean` and `land` in the repositories they touched, and `phorest trash --purge [--days N]` runs it everywhere. It says what it purged. What a program still uses is not purged, nor what holds a worktree of another repository, however deep it lies, and nothing is when `lsof` gives no answer.
 
 ## clean waits 24 hours
 

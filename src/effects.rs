@@ -423,7 +423,9 @@ fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
     }
     if is_folder(&tree.path) {
         let disk = |p: &Path| p.symlink_metadata().map(|m| m.dev()).map_err(|e| e.to_string());
-        open_up(&tree.path, disk(&repo.bin())?).map_err(|e| e.to_string())?;
+        // A worktree that went to the trash with this one still has the path from before.
+        let own = [tree.path.as_path(), Path::new(&note.path)];
+        open_up(&tree.path, disk(&repo.bin())?, &own).map_err(|e| e.to_string())?;
         if let Some(admin) = &tree.admin {
             point(admin, &tree.path, &note)?;
             // From here on it is not whole any more, and a restore must know.
@@ -437,8 +439,9 @@ fn delete(repo: &Repo, tree: &Tree, mut note: Note) -> Result<(), String> {
     run(git(&repo.dir, &["worktree", "remove", "-f", "-f"]).arg(&tree.path))
 }
 
-/// Makes every folder one that can be emptied. A disk that somebody mounted in it stops the purge.
-fn open_up(folder: &Path, disk: u64) -> Result<(), Error> {
+/// Makes every folder one that can be emptied. A disk that somebody mounted in it stops the purge, and so does a
+/// worktree of a repository that is not in one of the `own` places.
+fn open_up(folder: &Path, disk: u64, own: &[&Path]) -> Result<(), Error> {
     let meta = folder.symlink_metadata()?;
     if meta.dev() != disk {
         return Err(Error::other(format!("another disk is mounted at {}", folder.display())));
@@ -446,10 +449,14 @@ fn open_up(folder: &Path, disk: u64) -> Result<(), Error> {
     if meta.permissions().mode() & 0o700 != 0o700 {
         fs::set_permissions(folder, Permissions::from_mode(0o700))?;
     }
+    if folder != own[0] && own.iter().all(|o| facts::is_from_outside(folder, o)) {
+        let what = format!("the worktree {} of another repository lies in it", folder.display());
+        return Err(Error::other(format!("{what}. Bring it back with phorest restore, and move that one out")));
+    }
     for e in fs::read_dir(folder)? {
         let e = e?;
         if e.file_type()?.is_dir() {
-            open_up(&e.path(), disk)?;
+            open_up(&e.path(), disk, own)?;
         }
     }
     Ok(())

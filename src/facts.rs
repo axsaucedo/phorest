@@ -310,7 +310,7 @@ fn index(path: &Path) -> Option<(Vec<String>, Vec<String>)> {
 }
 
 /// Is this folder, which lies in `tree`, a worktree of a repository that does not?
-fn is_from_outside(dir: &Path, tree: &Path) -> bool {
+pub fn is_from_outside(dir: &Path, tree: &Path) -> bool {
     git::linked(dir).is_some_and(|admin| !admin.starts_with(tree))
 }
 

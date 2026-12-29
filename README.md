@@ -57,7 +57,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 |---|---|
 | `wtt` | the screen: one list, with keys for everything below |
 | `wtt list [--all] [--size]` | every worktree of every repository, with branch, state, age of its last commit, commits ahead and behind, and what exists only there |
-| `wtt new NAME` | a worktree and a branch from an up to date main, in `.github/worktrees/NAME` |
+| `wtt new NAME [--repo PATH]` | a worktree and a branch from an up to date main, in `.github/worktrees/NAME` of the repository you stand in, or of PATH |
 | `wtt go PART` | jumps to the one whose name holds PART |
 | `wtt diff WORKTREE [--patch]` | what it changed since it left main, untracked files included |
 | `wtt remove WORKTREE [--force]` | moves it to the trash and deletes its branch |
@@ -66,7 +66,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 | `wtt trash`, `wtt restore ID` | what can be restored, and putting one back as it was |
 | `wtt update` | fast-forwards main to origin in every repository |
 
-- Finished means merged, or squashed into main: its commits are not in main, but its work is.
+- Finished means merged, or squashed into main: its commits are not in main, but its work is. The other states: `open` has work that main lacks, `new` has no commit of its own yet, `main` is the main branch.
 - WORKTREE is its name, its branch, REPOSITORY/NAME or its path, written in full.
 - Every command takes `--json`. In a pipe or with `NO_COLOR` the output is plain.
 - It shows which program or agent stands in a worktree, as `lsof` sees it.
@@ -87,7 +87,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 
 - Staging, rebase, conflict resolution, a commit graph and push. It is not a git client.
 - Force on the screen. A refusal there names what is in the way, and `wtt remove --force` is typed by hand.
-- A settings file. There are two variables, `WTT_ROOT` and `WTT_JOBS`.
+- A settings file. There are two variables, `WTT_ROOT`, the folder to look in, and `WTT_JOBS`, how much it does at once.
 - Repositories in git's reftable format are refused, since a restore there would not be exact.
 - The hooks `pre-merge-commit` and `commit-msg` do not run when a branch lands. It says so if the repository has one.
 - The screen does not refresh by itself. It reads the list again after each action.

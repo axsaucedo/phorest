@@ -92,7 +92,7 @@ It looks for repositories in `~/Programming`, or in the folders that `PHOREST_RO
 - The hooks `pre-merge-commit` and `commit-msg` do not run when a branch lands. It says so if the repository has one.
 - The screen does not refresh by itself. It reads the list again after each action.
 
-**Take care:** few people have used it yet. It is not tried with real network remotes, on Linux, with git-lfs or with real commit signing. Agent states beside a worktree show only in a pane of ph (phactory), a terminal multiplexer for agents, and the checks use a stand-in for it. `phorest update` and `phorest land` change your local main, and no command undoes them.
+**Take care:** few people have used it yet. It is not tried with real network remotes, on Linux, with git-lfs or with real commit signing. Agent states beside a worktree show only in a pane of ph (phactory), a terminal multiplexer for agents, and the checks use a stand-in for it. `phorest update`, `phorest new` and `phorest land` change your local main, and no command undoes that.
 
 ## How it is checked
 

@@ -1,6 +1,7 @@
 """What an adversarial review found: sequences of real events after which the promise of ADR-001 does not hold."""
 
 import os
+import shutil
 import subprocess
 
 import lib
@@ -298,6 +299,18 @@ def unknown_worktree_inside():
     w = worktree(r, "broken")
     write(w / "old/.git", f"gitdir: {r}/.git/modules/gone\n"), write(w / "old/file")
     answer(p, "remove", w, "--force", env=known)
+
+
+@check("live", "files are named also where the settings of the worktree send git status to another folder")
+def status_elsewhere():
+    p = place("status_elsewhere")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    shutil.copytree(r, p / "other", ignore=shutil.ignore_patterns(".git", ".github"))
+    git(r, "config", "extensions.worktreeConfig", "true")
+    git(w, "config", "--worktree", "core.worktree", p / "other")
+    write(w / "unsaved.txt"), write(w / "a.txt", "edit\n")
+    same(kinds(answer(p, "remove", w, code=1)), {"changed": ["a.txt"], "untracked": ["unsaved.txt"]})
 
 
 @check("live", "a merge whose commit git has deleted already does not stop a removal")

@@ -16,7 +16,7 @@ There is no database, no settings file, no daemon and no cache. Nothing is ever 
 
 ## Set up
 
-You need a Mac with git, zsh and Rust (`cargo`). Clone the repository and stand in its root:
+You need a Mac with git, zsh and Rust (`cargo`), and [uv](https://docs.astral.sh/uv/) for the checks at the end. Clone the repository and stand in its root:
 
 ```sh
 git clone https://github.com/axsaucedo/phorest.git

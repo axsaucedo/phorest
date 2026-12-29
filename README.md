@@ -88,7 +88,7 @@ It looks for repositories in `~/Programming`, or in the folders that `PHOREST_RO
 - Staging, rebase, conflict resolution, a commit graph and push. It is not a git client.
 - Force on the screen. A refusal there names what is in the way, and `phorest remove --force` is typed by hand.
 - A settings file. There are two variables, `PHOREST_ROOT`, the folder to look in, and `PHOREST_JOBS`, how much it does at once.
-- Repositories in git's reftable format are refused, since a restore there would not be exact.
+- In a repository in git's reftable format `remove` and `land` are refused, since a restore there would not be exact. `phorest new` works there, and `git worktree remove` clears it away.
 - The hooks `pre-merge-commit` and `commit-msg` do not run when a branch lands. It says so if the repository has one.
 - The screen does not refresh by itself. It reads the list again after each action.
 

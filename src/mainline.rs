@@ -546,7 +546,7 @@ fn to_land(common: &Path, path: &Path, registered: &[&Path]) -> Result<(Repo, St
         State::New if tip.as_ref().is_some_and(|t| landed(&repo, &branch, t)) => return Ok((repo, branch, None)),
         State::Open => return Ok((repo, branch, tip)),
         State::New => "it has no commit of its own",
-        State::Squashed => "its work is in main already, without a merge. wtt remove takes it",
+        State::Squashed => "its work is in main already, without a merge. phorest remove takes it",
         State::Detached => "it is on no branch",
         State::Unknown => "it is not known which branch is main",
         State::Main => "it is main itself",

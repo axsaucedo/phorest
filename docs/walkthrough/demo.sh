@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes a small world of throwaway repositories in ./tmp/demo to try wtt on: sh docs/walkthrough/demo.sh
+# Makes a small world of throwaway repositories in ./tmp/demo to try phorest on: sh docs/walkthrough/demo.sh
 # Run it again to start over. Nothing outside of ./tmp/demo is read or written.
 set -eu
 

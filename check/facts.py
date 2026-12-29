@@ -1,4 +1,4 @@
-"""Phase 1: what list, go, diff and shell say, against git asked in another way than wtt asks it."""
+"""Phase 1: what list, go, diff and shell say, against git asked in another way than phorest asks it."""
 
 import json
 import os
@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import lib
-from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, wtt
+from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, phorest
 
 
 # What is listed
@@ -67,7 +67,7 @@ def walk():
     worktree(repo(other / "linked"), "hidden")
     (p / "link").symlink_to(other / "linked")
     far = worktree(repo(q / "far"), "w")
-    same(set(listed(p, env={"WTT_ROOT": f"{p}:{q}:{p}/nowhere:"})), {str(out), str(far)})
+    same(set(listed(p, env={"PHOREST_ROOT": f"{p}:{q}:{p}/nowhere:"})), {str(out), str(far)})
 
 
 @check("rule", "the repository of the current folder is added, also through a link into a subfolder")
@@ -136,7 +136,7 @@ def broken():
     assert git(hurt, "status", ok=False) == "" and git(w, "rev-parse", "HEAD")
     got = listed(p)
     assert str(ok) in got and str(w) in got, got
-    r = wtt(p, "list")
+    r = phorest(p, "list")
     same(r.returncode, 0)
     assert b"dead" in r.stderr, "says which repository it could not read"
 
@@ -195,11 +195,11 @@ def caller_environment():
 def usage():
     p = place("usage")
     for args in ([], ["nonsense"], ["list", "--nonsense"], ["list", "extra"], ["list", "--repo"], ["list", "--patch"]):
-        r = wtt(p, *args)
+        r = phorest(p, *args)
         same((r.returncode, r.stdout), (2, b""), str(args))
         assert r.stderr
         assert set(answer(p, *args, code=2)) == {"error"}, args
-    same(wtt(p, "--help").returncode, 0)
+    same(phorest(p, "--help").returncode, 0)
 
 
 # Numbers
@@ -557,7 +557,7 @@ def writes_nothing():
     before = snapshot(p)
     got = listed(p, "--all")
     assert got[str(a)]["state"] == "squashed" and got[str(b)]["state"] == "open", "the merge was tried"
-    wtt(p, "list")
+    phorest(p, "list")
     after = snapshot(p)
     same({k for k in before | after if before.get(k) != after.get(k)}, set())
     same(os.listdir(lib.TMP / "tmpdir"), [])
@@ -786,7 +786,7 @@ def other_disk():
     p = place("other_disk")
     r = repo(p / "r")
     image, disk = p / "image.dmg", p / "disk"
-    made = lib.run(["hdiutil", "create", "-quiet", "-size", "10m", "-fs", "HFS+", "-volname", "wtt-check", image], p)
+    made = lib.run(["hdiutil", "create", "-quiet", "-size", "10m", "-fs", "HFS+", "-volname", "phorest-check", image], p)
     assert made.returncode == 0, made.stderr
     disk.mkdir()
     on = lib.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", disk, image], p)
@@ -836,7 +836,7 @@ class started:
 
 
 def lsof_says(pid, path):
-    """Asked for this one process, where wtt asks for all."""
+    """Asked for this one process, where phorest asks for all."""
     out = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", "cwd,3", "-F", "n"], capture_output=True, env=lib.ENV).stdout
     return any(l == b"n" + str(path).encode() for l in out.split(b"\n"))
 
@@ -863,8 +863,8 @@ def busy():
             same({b["pid"] for b in by[n]["busy"]}, want[n], n)
             same({(b["program"], b["pane"]) for b in by[n]["busy"]}, {("sleep", None)} if want[n] else set(), n)
             same("busy" in kinds(by[n]), bool(want[n]), n)
-        # The caller's own shell counts, wtt itself and the git it runs do not.
-        out = lib.run(["/bin/sh", "-c", f"echo $$; '{lib.WTT}' list --json; :"], ws["idle"], {"WTT_ROOT": str(p)}).stdout.split(b"\n", 1)
+        # The caller's own shell counts, phorest itself and the git it runs do not.
+        out = lib.run(["/bin/sh", "-c", f"echo $$; '{lib.PHOREST}' list --json; :"], ws["idle"], {"PHOREST_ROOT": str(p)}).stdout.split(b"\n", 1)
         idle = next(w for w in json.loads(out[1])["worktrees"] if w["name"] == "idle")
         same([b["pid"] for b in idle["busy"]], [int(out[0])])
         same(listed(p, cwd=ws["idle"])[str(ws["idle"])]["busy"], [])
@@ -937,7 +937,7 @@ def size():
     same({x["size"] for x in plain.values()}, {None})
 
 
-# Pinned although it is no answer of wtt: git's start is most of the time of a list, and one more question for each
+# Pinned although it is no answer of phorest: git's start is most of the time of a list, and one more question for each
 # worktree is seen by nobody until somebody has very many of them. Fewer calls are welcome, more need a reason.
 @check("rule", "a list starts git only so often for each worktree, and most questions once for a repository")
 def git_calls():
@@ -997,9 +997,9 @@ def list_text():
         write(w / ".env")
     git(r, "merge", "-q", "--no-ff", "--no-edit", "b-bb")
     odd = worktree(r, "red\x1b[31m\nline", "-b", "odd")
-    out = wtt(p, "list")
+    out = phorest(p, "list")
     same(out.returncode, 0)
-    same(wtt(p, "list", env={"TZ": "Pacific/Auckland"}).stdout, out.stdout)
+    same(phorest(p, "list", env={"TZ": "Pacific/Auckland"}).stdout, out.stdout)
     lines = out.stdout.decode().split("\n")
     assert str(r) in lines[0]
     row = {n: next(l.split() for l in lines if f"b-{n}" in l) for n in ("aa", "bb", "cc", "dd", "ee")}
@@ -1011,10 +1011,10 @@ def list_text():
     same(len([l for l in lines if " odd " in l]), 1)
     assert "missing" not in out.stdout.decode()
     shutil.rmtree(odd)
-    assert "missing" in wtt(p, "list").stdout.decode()
-    sized = wtt(p, "list", "--size").stdout.decode()
+    assert "missing" in phorest(p, "list").stdout.decode()
+    sized = phorest(p, "list", "--size").stdout.decode()
     assert "K" in sized.split("b-aa")[1].split("\n")[0], sized
-    assert wtt(place("list_text_none"), "list").stdout.strip()
+    assert phorest(place("list_text_none"), "list").stdout.strip()
 
 
 # Go
@@ -1032,7 +1032,7 @@ def go():
     for part, want in {"log": log, "login": login, "feat/sign-in": login, "SIGN": login, "shop/cart": cart, "store/cart": cart2, "E/CART": cart2,
                        "ünï": odd, "oos": det, "shop": r}.items():
         same(answer(p, "go", part), {"path": str(want)}, part)
-        out = wtt(p, "go", part)
+        out = phorest(p, "go", part)
         same((out.returncode, out.stdout.decode()), (0, f"{want}\n"), part)
     # It takes no path, so the folder it runs in never changes the answer.
     for part, cwd in ((".", cart), ("login/", login.parent), ("../login", cart), (str(login), p), ("store/.github/worktrees/cart", p)):
@@ -1040,7 +1040,7 @@ def go():
     for part, want in {"cart": [cart, cart2], "lo": [login, log, det], "nowhere": [], "logi/": [], "login/": []}.items():
         doc = answer(p, "go", part, code=1)
         same((set(doc), set(doc["matches"])), ({"error", "matches"}, set(map(str, want))), part)
-        out = wtt(p, "go", part)
+        out = phorest(p, "go", part)
         same((out.returncode, out.stdout), (1, b""), part)
         assert all(str(w) in out.stderr.decode() for w in want)
     shutil.rmtree(log)
@@ -1058,33 +1058,33 @@ def go_odd():
     git(w, "rebase", "-q", "-f", "--exec", "false", "HEAD~1", ok=False)
     same(git(w, "branch", "--show-current"), "")
     same(answer(p, "go", "topic"), {"path": str(w)})
-    same(wtt(p, "go", "-x").stdout.decode(), f"{dash}\n")
-    same(wtt(p, "go", "--", "-x").stdout.decode(), f"{dash}\n")
+    same(phorest(p, "go", "-x").stdout.decode(), f"{dash}\n")
+    same(phorest(p, "go", "--", "-x").stdout.decode(), f"{dash}\n")
 
 
-@check("live", "the zsh function from wtt shell enters the worktree, and leaves everything else alone")
+@check("live", "the zsh function from phorest shell enters the worktree, and leaves everything else alone")
 def shell():
     p = place("shell")
     r = repo(p / "r")
     w = worktree(r, "with space", "-b", "ws")
     worktree(r, "a1"), worktree(r, "a2")
-    same(answer(p, "shell"), {"shell": wtt(p, "shell").stdout.decode()})
+    same(answer(p, "shell"), {"shell": phorest(p, "shell").stdout.decode()})
 
     def zsh(line):
-        env = {"WTT_ROOT": str(p), "PATH": f"{lib.WTT.parent}:{lib.ENV['PATH']}"}
-        out = lib.run(["/bin/zsh", "-f", "-c", f'eval "$(wtt shell)"\n{line}\necho "[$?] $PWD"'], p, env)
+        env = {"PHOREST_ROOT": str(p), "PATH": f"{lib.PHOREST.parent}:{lib.ENV['PATH']}"}
+        out = lib.run(["/bin/zsh", "-f", "-c", f'eval "$(phorest shell)"\n{line}\necho "[$?] $PWD"'], p, env)
         return out.stdout.decode().rstrip("\n").split("\n"), out.stderr.decode()
 
-    same(zsh("wtt go space"), ([f"[0] {w}"], ""))
-    out, err = zsh("wtt go a")
+    same(zsh("phorest go space"), ([f"[0] {w}"], ""))
+    out, err = zsh("phorest go a")
     same(out, [f"[1] {p}"])
     assert "a1" in err and "a2" in err
-    out, err = zsh("wtt go space --json")
+    out, err = zsh("phorest go space --json")
     same((json.loads(out[0]), out[1:]), ({"path": str(w)}, [f"[0] {p}"]))
-    same(zsh("wtt nonsense")[0], [f"[2] {p}"])
-    out, _ = zsh("wtt list")
+    same(zsh("phorest nonsense")[0], [f"[2] {p}"])
+    out, _ = zsh("phorest list")
     assert "with space" in "".join(out) and out[-1] == f"[0] {p}"
-    assert "usage" in "".join(zsh("wtt go --help")[0])
+    assert "usage" in "".join(zsh("phorest go --help")[0])
 
 
 # Diff
@@ -1120,7 +1120,7 @@ def diff():
     same({f["path"]: (f["status"], f["added"], f["deleted"]) for f in got["files"]}, {
         "a.txt": ("M", 1, 2), "new\nline": ("A", 2, 0), "gone": ("D", 0, 9), "new name": ("R", 0, 0), "staged": ("A", 3, 0),
         "d/loose file": ("?", 2, 0), "bin": ("M", None, None), "raw": ("?", None, None), "nest/": ("?", None, None)})
-    text = wtt(p, "diff", "feat").stdout.decode()
+    text = phorest(p, "diff", "feat").stdout.decode()
     assert all(x in text for x in (base[:7], "second", "a.txt", "d/loose file", "new\\nline")), text
     # The reference: put the patch on a checkout of the base, and the files are those of the worktree. A patch for reading
     # does not hold binary files, so there are none.
@@ -1128,7 +1128,7 @@ def diff():
     for d, args in {"plain": (), "in color": ("-c", "color.ui=always", "-c", "diff.noprefix=true", "-c", "diff.external=false")}.items():
         for i, k in enumerate(args[1::2]):
             git(r, "config", *k.split("="))
-        out = wtt(p, "diff", "r/w", "--patch").stdout
+        out = phorest(p, "diff", "r/w", "--patch").stdout
         copy = worktree(r, f"copy-{len(args)}", "--detach", start=base)
         write(p / "patch", ""), (p / "patch").write_bytes(out[out.index(b"diff --git"):])
         git(copy, "apply", p / "patch")
@@ -1159,7 +1159,7 @@ def diff_shapes():
         assert answer(p, "diff", name, code=1)["error"], name
     same(len(answer(p, "diff", "twice", code=1)["matches"]), 2)
     same(answer(p, "diff", "s/twice", code=1).get("matches"), None, "found, but there is no main")
-    out = wtt(p, "diff", "conflict")
+    out = phorest(p, "diff", "conflict")
     same(out.returncode, 0)
     assert b"a.txt" in out.stdout and b"edit" in out.stdout and first[:7].encode() in out.stdout
     answer(p, "diff", code=2)

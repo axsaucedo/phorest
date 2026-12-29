@@ -1,4 +1,4 @@
-//! What wtt does to a worktree: into the trash, back from it, and the purge. ADR-001 has the rules.
+//! What phorest does to a worktree: into the trash, back from it, and the purge. ADR-001 has the rules.
 //!
 //! Every step looks before it acts and leaves the worktree in its place or restorable, so a job that was cut off anywhere
 //! can be run again. The lock with our note comes first and goes last: it keeps git from forgetting the worktree.
@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY: i64 = 86400;
 /// Held commits by its reflog in trash from before.
+// What lies in repositories already keeps the name that the program had first, or nobody would find what is in the trash.
 const KEPT: &str = "refs/worktree/wtt";
 const REFLOG: &str = "wtt-reflog";
 const TEMP: &str = "wtt-temp";
@@ -189,7 +190,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
             .and_then(|()| unlock())
         {
             Ok(()) => no,
-            Err(e) => format!("it could not be put back: {e}. Run wtt restore {}", note.id).into(),
+            Err(e) => format!("it could not be put back: {e}. Run phorest restore {}", note.id).into(),
         }
     };
     // Whoever came in between the last look and the move is still in the folder.
@@ -221,7 +222,7 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
         return Err(undo(e.into()));
     }
 
-    let half = |e: String| format!("{e}. It is half way in the trash: wtt restore {}", note.id);
+    let half = |e: String| format!("{e}. It is half way in the trash: phorest restore {}", note.id);
     let mut branch_stays = None;
     if let (Some(branch), Some(tip)) = (&note.branch, &note.tip) {
         let full = format!("refs/heads/{branch}");
@@ -270,7 +271,7 @@ fn on_branch(admin: &Path) -> Option<String> {
 fn put_back(repo: &Repo, tree: &Tree) -> Result<PathBuf, String> {
     let mut note = tree.note.clone().unwrap_or_default();
     if note.purge {
-        return Err("a purge of it was cut off, so it is not whole any more. wtt trash --purge ends that".into());
+        return Err("a purge of it was cut off, so it is not whole any more. phorest trash --purge ends that".into());
     }
     let admin = tree.admin.as_ref().ok_or("its folder is gone or holds something else")?;
     let in_bin = tree.path.parent() == Some(&repo.bin()) && tree.path != Path::new(&note.path);
@@ -454,7 +455,7 @@ fn open_up(folder: &Path, disk: u64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Lets only one wtt at a time change a repository. The lock ends with the process, however that ends.
+/// Lets only one phorest at a time change a repository. The lock ends with the process, however that ends.
 fn alone(common: &Path) -> Result<File, String> {
     let folder = File::open(common).map_err(|e| format!("{}: {e}", common.display()))?;
     for _ in 0..300 {
@@ -464,7 +465,7 @@ fn alone(common: &Path) -> Result<File, String> {
             Err(TryLockError::Error(e)) => return Err(format!("{} cannot be locked: {e}", common.display())),
         }
     }
-    Err("another wtt is at work in this repository. Run this again when it has ended".into())
+    Err("another phorest is at work in this repository. Run this again when it has ended".into())
 }
 
 /// What git's two files about the place of a worktree say, when it is at `path`.

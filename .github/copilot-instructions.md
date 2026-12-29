@@ -1,6 +1,6 @@
 # Working in phorest
 
-`wtt` is a program for many git worktrees at once: it lists the worktrees of every repository, says which are finished or blocked, and makes, enters, lands and removes them. What it removes goes to a trash and can be restored for 14 days. The repository is called phorest; the program, the crate and the variables are `wtt` and `WTT_*`.
+`phorest` is a program for many git worktrees at once: it lists the worktrees of every repository, says which are finished or blocked, and makes, enters, lands and removes them. What it removes goes to a trash and can be restored for 14 days. The repository, the program and the crate are called phorest, and the variables begin with `PHOREST_`.
 
 ## Architecture
 

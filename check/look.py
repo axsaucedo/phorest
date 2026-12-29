@@ -1,7 +1,7 @@
 """The look of phase 1: what list, diff and go draw on a terminal. ADR-002, "The look", holds the numbers of phactory."""
 
 import lib
-from lib import cells, check, commit, executable, git, on_terminal, place, repo, same, sleeper, worktree, write, wtt
+from lib import cells, check, commit, executable, git, on_terminal, place, repo, same, sleeper, worktree, write, phorest
 
 NEON, DEEP = (184, 44, 255), (55, 13, 77)
 STOPS = (168, 112, 255), (0, 176, 255), (255, 94, 135)
@@ -98,7 +98,7 @@ def look_meaning():
 def look_plain():
     p = scene("look_plain")
     for args in (["list"], ["list", "--size"], ["diff", "login", "--patch"], ["go", "a"], ["go", "nowhere"], ["shell"], ["--help"], ["nonsense"]):
-        piped = wtt(p, *args, env={"PH_PANE": "x"})
+        piped = phorest(p, *args, env={"PH_PANE": "x"})
         piped = piped.stdout + piped.stderr
         assert piped and b"\x1b" not in piped, args
         same(on_terminal(p, *args, env={"NO_COLOR": "1", "PH_PANE": "x"}), piped, args)

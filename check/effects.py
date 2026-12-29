@@ -17,7 +17,7 @@ from pathlib import Path
 
 import lib
 from facts import edit, run_git_fails, snapshot, started
-from lib import answer, cells, check, commit, executable, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
+from lib import answer, cells, check, commit, executable, git, kinds, listed, on_terminal, place, repo, same, worktree, write, phorest
 
 DAY = 86400
 
@@ -171,12 +171,12 @@ def program_inside():
             doc = answer(p, "remove", "w", *force, code=1)
             same(doc["blockers"], [{"kind": "busy", "names": [f"sleep {pid}"]}])
             assert "sleep" in doc["error"] and str(pid) in doc["error"], doc["error"]
-            text = wtt(p, "remove", "w", *force)
+            text = phorest(p, "remove", "w", *force)
             same((text.returncode, text.stdout), (1, b""))
             assert "sleep" in text.stderr.decode() and str(pid) in text.stderr.decode(), text.stderr
         same(whole(r, w), want)
         # The caller's own shell counts as well.
-        out = lib.run(["/bin/sh", "-c", f"echo $$; '{lib.WTT}' remove w --json; :"], w, {"WTT_ROOT": str(p)}).stdout.decode().split("\n")
+        out = lib.run(["/bin/sh", "-c", f"echo $$; '{lib.PHOREST}' remove w --json; :"], w, {"PHOREST_ROOT": str(p)}).stdout.decode().split("\n")
         assert out[0] in [n.split()[-1] for n in kinds(json.loads(out[1]))["busy"]], out
     # This one enters right after the last look before the move. It is a child of nobody here, as a real one would be.
     executable(p / "bin/lsof", f"""#!/bin/sh
@@ -199,7 +199,7 @@ exit $code
 
 
 class Cut:
-    """git and lsof that write down their calls, and that kill the wtt that called them before or after a chosen one."""
+    """git and lsof that write down their calls, and that kill the phorest that called them before or after a chosen one."""
 
     def __init__(self, p):
         self.log = p / "calls"
@@ -214,11 +214,11 @@ if [ $n -eq $CUT ]; then
 fi
 exec {real} "$@"
 """)
-        self.env = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "WTT_JOBS": "1"}
+        self.env = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "PHOREST_JOBS": "1"}
 
     def __call__(self, p, *args, at=0, when="before"):
         self.log.unlink(missing_ok=True)
-        r = wtt(p, *args, "--json", env=self.env | {"CUT": str(at), "WHEN": when})
+        r = phorest(p, *args, "--json", env=self.env | {"CUT": str(at), "WHEN": when})
         same(r.returncode, -signal.SIGKILL if at else 0, f"{args} cut {when} call {at}: {r.stdout.decode()} {r.stderr.decode()}")
         return self.log.read_text().splitlines()
 
@@ -243,7 +243,7 @@ def recover(p, r, w, want, commits, again, what):
     attack(r)
     id = find(p, w)
     if again == "remove":
-        done = wtt(p, "remove", w.name, "--force")
+        done = phorest(p, "remove", w.name, "--force")
         id = find(p, w)
         assert id, f"{what}: not removed after all: {done.stderr.decode()}"
         assert not has_branch(r, w.name), what
@@ -370,7 +370,7 @@ def kill_any_time():
     for i in range(10):
         args = remove if i % 3 else ["restore", answer(p, *remove)["removed"]["id"]]
         after = rng.uniform(0.3 if i % 3 else 0, 1) * length
-        x = subprocess.Popen([lib.WTT, *args], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        x = subprocess.Popen([lib.PHOREST, *args], cwd=p, env={**lib.ENV, "PHOREST_ROOT": str(p)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(after)
         x.kill(), x.wait()
         time.sleep(0.3)  # a git that it had started may still end its work
@@ -411,7 +411,7 @@ def blockers():
                 doc = answer(p, "remove", w, *force, code=1)
                 same((set(doc), doc["blockers"]), ({"error", "blockers"}, seen[str(w)]["blockers"]), n)
                 assert want[n] <= set(kinds(doc)), (n, doc)
-                text = wtt(p, "remove", w, *force).stderr.decode()
+                text = phorest(p, "remove", w, *force).stderr.decode()
                 assert len(text) > 40 and ("--force" in text) == (n not in fixed and not force), (n, text)
         (ws["unknown"] / "shut").chmod(0o755)
         changed = {k for k, v in snapshot(p).items() if before.get(k) != v and Path(k) != ws["unknown"] / "shut"}
@@ -426,7 +426,7 @@ def blockers():
         answer(p, "restore", doc["removed"]["id"])
         back(was, r, w, n)
     # What the text names is what goes.
-    assert "u" in wtt(p, "remove", "untracked", "--force").stdout.decode().split()
+    assert "u" in phorest(p, "remove", "untracked", "--force").stdout.decode().split()
 
 
 @check("live", "a worktree on another disk than its git folder is refused, also with --force")
@@ -435,7 +435,7 @@ def remove_other_disk():
     r = repo(p / "r")
     image, disk = p / "image.dmg", p / "disk"
     disk.mkdir()
-    for args in (["create", "-size", "10m", "-fs", "HFS+", "-volname", "wtt-check", image], ["attach", "-nobrowse", "-mountpoint", disk, image]):
+    for args in (["create", "-size", "10m", "-fs", "HFS+", "-volname", "phorest-check", image], ["attach", "-nobrowse", "-mountpoint", disk, image]):
         same(lib.run(["hdiutil", args[0], "-quiet", *args[1:]], p).returncode, 0)
     try:
         w = worktree(r, "far", at=disk / "far")
@@ -459,7 +459,7 @@ def restore_refused():
         doc = answer(p, "restore", id, code=1)
         same(set(doc), {"error"}, what)
         assert all(x in doc["error"] for x in words), (what, doc)
-        assert wtt(p, "restore", id).returncode == 1
+        assert phorest(p, "restore", id).returncode == 1
         same({k for k, v in snapshot(p).items() if before.get(k) != v}, set(), what)
 
     w.mkdir(), refused("an empty folder", str(w)), w.rmdir()
@@ -653,18 +653,18 @@ case "$*" in *"update-ref -d refs/heads/v"*) /usr/bin/git -C '{r}' update-ref re
 exec /usr/bin/git "$@"
 """)
     new = git(v, "commit-tree", "-m", "by somebody else", "-p", "HEAD", "HEAD^{tree}")
-    wtt(p, "remove", "v", env={"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NEW": new})
+    phorest(p, "remove", "v", env={"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NEW": new})
     same(git(r, "rev-parse", "refs/heads/v"), new)
 
 
-@check("live", "two wtt at once on one repository wait for each other, and a worktree goes only once")
+@check("live", "two phorest at once on one repository wait for each other, and a worktree goes only once")
 def two_at_once():
     p = place("two_at_once")
     r = repo(p / "r")
     a, b = full(r, "a")[0], full(r, "b")[0]
     without_private_ref(a), without_private_ref(b)
     want = {str(w): whole(r, w) for w in (a, b)}
-    start = lambda *args: subprocess.Popen([lib.WTT, *args, "--json"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdout=subprocess.PIPE)
+    start = lambda *args: subprocess.Popen([lib.PHOREST, *args, "--json"], cwd=p, env={**lib.ENV, "PHOREST_ROOT": str(p)}, stdout=subprocess.PIPE)
     done = [(x.communicate()[0], x.returncode) for x in [start("remove", n, "--force") for n in ("a", "a")]]
     same(sorted(code for _, code in done), [0, 1], done)
     answer(p, "restore", trash(p)[0]["id"])
@@ -697,7 +697,7 @@ def forms():
         (["remove", "."], w), (["remove", ".."], w / "deep"), (["--", "remove", "login"], other / ".."),
     ]
     # --json comes first, since nothing behind -- is an option.
-    ask = lambda args, cwd: json.loads(wtt(p, "--json", *args, cwd=cwd).stdout)
+    ask = lambda args, cwd: json.loads(phorest(p, "--json", *args, cwd=cwd).stdout)
     for args, cwd in forms:
         doc = ask(args, cwd)
         same((doc.get("error"), doc.get("removed", {}).get("path"), w.exists()), (None, str(w), False), str(args))
@@ -735,7 +735,7 @@ def only_our_reason():
 
 
 def note(t):
-    """The lock file that keeps what wtt knows about one in the trash."""
+    """The lock file that keeps what phorest knows about one in the trash."""
     return next(f for f in (Path(t["repo"]) / ".git/worktrees").glob("*/locked") if f'"{t["id"]}"' in f.read_text())
 
 
@@ -776,7 +776,7 @@ def purge_by_age():
     doc = answer(p, "trash", "--purge", "--days", "13")
     same(([t["id"] for t in doc["purged"]], {t["id"] for t in doc["trash"]}), ([ts["c"]["id"]], {ts["d"]["id"], trash(p)[0]["id"]} | {t["id"] for t in trash(p)}))
     same({t["path"] for t in doc["trash"]}, {ts["d"]["path"], str(r / ".github/worktrees/last")})
-    text = wtt(p, "trash").stdout.decode()
+    text = phorest(p, "trash").stdout.decode()
     assert ts["d"]["id"] in text, text
     same(len(answer(p, "trash", "--purge", "--days", "0")["purged"]), 2)
     same(answer(p, "trash", "--purge", "--days", "99999999999999999999"), {"trash": [], "purged": []})
@@ -804,7 +804,7 @@ def purge_only_ours():
     git(r, "worktree", "move", "-f", "-f", in_trash(tm), p / "taken")
     keep = [p / "mine", bin / "stray", other, p / "moved", p / "taken"]
     before = [files(k) for k in keep]
-    doc = wtt(p, "trash", "--purge", "--days", "0", "--json")
+    doc = phorest(p, "trash", "--purge", "--days", "0", "--json")
     same([t["id"] for t in json.loads(doc.stdout)["purged"]], [tw["id"]])
     assert purged(tw)
     same([files(k) for k in keep], before)
@@ -844,7 +844,7 @@ def purge_in_use():
             same(files(in_trash(ts[n])), {k.removeprefix("file "): v for k, v in want[n].items() if k.startswith("file ")}, n)
         # At the end of a removal the old ones are left too, and the removal itself is done.
         [age(ts[n], 20) for n in pids]
-        out = wtt(p, "remove", "later", "--json")
+        out = phorest(p, "remove", "later", "--json")
         same((out.returncode, json.loads(out.stdout)["purged"]), (0, []))
         assert all(ts[n]["id"] in out.stderr.decode() for n in pids), out.stderr
     answer(p, "restore", ts["sits"]["id"])
@@ -873,7 +873,7 @@ def purge_cut_off():
     steps = [lambda: cut(p, "trash", "--purge", "--days", "0", at=at, when=when) for when in ("before", "after")]
 
     def soon(wait):
-        x = subprocess.Popen([lib.WTT, "trash", "--purge", "--days", "0"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdout=subprocess.DEVNULL)
+        x = subprocess.Popen([lib.PHOREST, "trash", "--purge", "--days", "0"], cwd=p, env={**lib.ENV, "PHOREST_ROOT": str(p)}, stdout=subprocess.DEVNULL)
         end = time.time() + 30
         while x.poll() is None and time.time() < end and len(list((in_trash(t) / "logs").glob("*/*"))) > wait:
             pass
@@ -887,7 +887,7 @@ def purge_cut_off():
         step(), time.sleep(0.2)
         when = "after"
         if not purged(t):
-            again = wtt(p, "restore", t["id"], "--json")
+            again = phorest(p, "restore", t["id"], "--json")
             if again.returncode == 0:
                 back(want, r, w, f"step {i}: restored although a purge had begun")
                 answer(p, "remove", w, "--force")
@@ -938,7 +938,7 @@ def clean():
         same({w["name"] for w in doc["finished"]}, gone)
         same({w["name"]: set(kinds(w)) for w in doc["kept"]}, {"recent": {"recent"}, "dirty": {"untracked"}, "busy": {"busy"}, "locked": {"locked"}})
         same([w for w in doc["finished"]], [seen[w["path"]] for w in doc["finished"]], "the same facts as in the list")
-        text = wtt(p, "clean").stdout.decode()
+        text = phorest(p, "clean").stdout.decode()
         assert all(n in text for n in gone | {"recent", "dirty", "busy", "locked", str(pid), "--yes"}), text
         done = answer(p, "clean", "--yes")
         same({w["name"] for w in done["finished"]}, gone)
@@ -1100,7 +1100,7 @@ def look_effects():
         return lines
 
     refused = drawn("remove", "dirty")
-    assert "wtt:" in text(refused, RED) and "untracked" in text(refused, AMBER), refused
+    assert "phorest:" in text(refused, RED) and "untracked" in text(refused, AMBER), refused
     assert "done" in text(drawn("clean"), NEON) and "merged" in text(drawn("clean"), GREEN)
     out = drawn("remove", "dirty", "--force")
     id = trash(p)[0]["id"]
@@ -1108,5 +1108,5 @@ def look_effects():
     assert id in text(drawn("trash"), NEON)
     assert "dirty" in text(drawn("restore", id), NEON), "what one can go to again"
     for args in (["remove", "dirty"], ["clean"], ["remove", "dirty", "--force"], ["trash"], ["trash", "--purge", "--days", "0"], ["clean", "--yes"], ["restore", "x"]):
-        piped = wtt(p, *args, env=ph)
+        piped = phorest(p, *args, env=ph)
         assert piped.stdout + piped.stderr and b"\x1b" not in piped.stdout + piped.stderr, args

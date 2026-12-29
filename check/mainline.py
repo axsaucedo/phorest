@@ -1,6 +1,6 @@
 """Phase 3: update, new and land, against a twin where plain git does the same.
 
-Somebody else really pushes to a bare repository that both twins call origin. Then wtt runs in one and git in the other.
+Somebody else really pushes to a bare repository that both twins call origin. Then phorest runs in one and git in the other.
 """
 
 import fcntl
@@ -20,7 +20,7 @@ from pathlib import Path
 import lib
 from effects import Cut, back, purged, trash, whole
 from facts import snapshot, started
-from lib import answer, check, commit, executable, git, kinds, listed, on_terminal, place, repo, same, worktree, write, wtt
+from lib import answer, check, commit, executable, git, kinds, listed, on_terminal, place, repo, same, worktree, write, phorest
 
 NEVER = "--ff-only", "--no-overwrite-ignore", "--no-autostash"
 
@@ -89,7 +89,7 @@ def differ(a, b):
 
 
 def update(p, code=0, **kw):
-    """The answer of wtt update about r."""
+    """The answer of phorest update about r."""
     doc = answer(p, "update", code=code, **kw)
     same("error" in doc, bool(code))
     one = [x for x in doc["repos"] if x["repo"] == str(p / "r")]
@@ -380,7 +380,7 @@ def update_hangs():
         same([alive(x) for x in pids()], [False, False])
         same(differ(state(slow), before), {})
         (p / "pids").unlink()
-        w = subprocess.Popen([lib.WTT, "update", "--repo", slow / "r"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        w = subprocess.Popen([lib.PHOREST, "update", "--repo", slow / "r"], cwd=p, env={**lib.ENV, "PHOREST_ROOT": str(p)}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         while not (p / "pids").exists():
             assert w.poll() is None and time.time() - start < 120
             time.sleep(0.1)
@@ -404,7 +404,7 @@ def update_text():
     assert len(widths) == 1 and max(widths) <= 100, widths
     colour = lambda word: {c[1] for l in lines for i in range(len(l)) if "".join(x[0] or "\0" for x in l[i : i + len(word)]) == word for c in l[i : i + len(word)]}
     same((colour("updated"), colour("blocked"), colour("unreachable")), ({None}, {(251, 183, 41)}, {(255, 92, 92)}))
-    out = wtt(p, "update")
+    out = phorest(p, "update")
     same(out.returncode, 1)
     text = out.stdout.decode()
     assert b"\x1b" not in out.stdout + out.stderr and all(str(p / n / "r") in text for n in "abc") and "a.txt" in text, text
@@ -483,7 +483,7 @@ def new_names():
     p = cloned("new_names")
     for name in ("", "a b", "a..b", "-x", "--", "@", "HEAD", "a/", "/a", "a//b", ".a", "a/.b", "x.lock", "a~1", "a^", "a:b", "@{-1}", "a\nb", "../out"):
         before = state(p)
-        r = wtt(p, "new", "--json", "--", name, cwd=p / "r")
+        r = phorest(p, "new", "--json", "--", name, cwd=p / "r")
         same((r.returncode, r.stdout.count(b"\n")), (1, 1), name)
         same(differ(state(p), before), {}, name)
         if name != "@":  # git makes a branch of that name, but everywhere else it reads @ as HEAD
@@ -520,7 +520,7 @@ def new_offline():
     git(r, "fetch", "-q", "origin"), shutil.move(p / "origin.git", p / "away")
     same(new(p, "x")["update"], "unreachable")
     same(git(r / ".github/worktrees/x", "rev-parse", "HEAD"), tip)
-    out = wtt(p, "new", "y", cwd=r)
+    out = phorest(p, "new", "y", cwd=r)
     same((out.returncode, out.stdout.decode()), (0, f"{r}/.github/worktrees/y\n"))
     assert b"last known" in out.stderr, out.stderr
     git(r, "remote", "remove", "origin")
@@ -543,7 +543,7 @@ def new_hook():
     hook = r / ".git/hooks/post-checkout"
     executable(hook, '#!/bin/sh\necho "hook says no" >&2\ntouch "$PWD/hook-ran"\nexit 3\n')
     q = moved(p, place("new_hook_twin"))
-    out = wtt(p, "new", "x", "--json", cwd=r)
+    out = phorest(p, "new", "x", "--json", cwd=r)
     same(out.returncode, 0)
     assert b"hook says no" in out.stderr, out.stderr
     assert lib.run(["git", "worktree", "add", "--no-track", "-b", "x", ".github/worktrees/x", "main"], q / "r").returncode
@@ -583,7 +583,7 @@ def new_exclude():
 @check("rule", "the text of new is the path, in the neon colour on a terminal")
 def new_text():
     p = cloned("new_text")
-    out = wtt(p, "new", "a", cwd=p / "r")
+    out = phorest(p, "new", "a", cwd=p / "r")
     same((out.returncode, out.stdout.decode()), (0, f"{p}/r/.github/worktrees/a\n"))
     assert b"\x1b" not in out.stderr
     lines = lib.cells(on_terminal(p, "new", "b", cwd=p / "r", env={"PH_PANE": "x"}))
@@ -594,7 +594,7 @@ def new_text():
 # Landing
 
 
-# With the same dates a merge commit of wtt and one of plain git are the same commit, down to its hash.
+# With the same dates a merge commit of phorest and one of plain git are the same commit, down to its hash.
 DATES = {f"GIT_{x}_DATE": "1700000000 +0000" for x in ("AUTHOR", "COMMITTER")}
 
 
@@ -675,7 +675,7 @@ CHANGING = r"^lsof| fetch | merge-tree --write-tree --name-only | commit-tree | 
 
 def land_again(p, what):
     """The second run after a cut. It ends the job, unless the first one had come to its end and only not said so."""
-    r = lib.run([lib.WTT, "land", "w", "--json"], p, {"WTT_ROOT": str(p), **DATES})
+    r = lib.run([lib.PHOREST, "land", "w", "--json"], p, {"PHOREST_ROOT": str(p), **DATES})
     if r.returncode:
         assert b"in the trash already" in r.stdout, f"{what}: {r.stdout.decode()}"
     held = trash(p)
@@ -817,7 +817,7 @@ def land_main_elsewhere():
     (p / "r/.git/index.lock").unlink(), land(p)
 
 
-@check("live", "whatever blocks the removal, but commits, stops the landing first: the blockers of wtt list, and nothing changed")
+@check("live", "whatever blocks the removal, but commits, stops the landing first: the blockers of phorest list, and nothing changed")
 def land_blocked():
     p = cloned("land_blocked")
     r = p / "r"
@@ -838,7 +838,7 @@ def land_blocked():
             same(doc["blockers"], [b for b in seen[str(ws[n])]["blockers"] if b["kind"] != "commits"], n)
             assert n in kinds(doc) and "--force" not in doc["error"], doc
         assert str(pid) in land(p, "busy", 1)["error"]
-        text = wtt(p, "land", "untracked")
+        text = phorest(p, "land", "untracked")
         same((text.returncode, text.stdout), (1, b""))
         assert "untracked" in text.stderr.decode() and "--force" not in text.stderr.decode(), text.stderr
 
@@ -895,7 +895,7 @@ def land_origins():
         q = twin_of(p)
         if name == "unreachable":  # the last known main of origin counts
             git(q / "r", "merge", "-q", "--ff-only", "origin/main")
-        out = wtt(p, "land", "w", "--json", env=DATES)
+        out = phorest(p, "land", "w", "--json", env=DATES)
         same(out.returncode, 0, out)
         same(b"last known main" in out.stderr, name == "unreachable", out.stderr)
         same(json.loads(out.stdout)["commit"], plain_land(q), name)
@@ -1009,7 +1009,7 @@ def land_killed_writing():
     want = files(w)
     git(r, "config", "filter.slow.smudge", f"touch '{p}/reached'; while [ ! -e '{p}/go' ]; do sleep 0.1; done; cat")
     write(r / ".git/info/attributes", "slow filter=slow\n")
-    x = subprocess.Popen([lib.WTT, "land", "w"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    x = subprocess.Popen([lib.PHOREST, "land", "w"], cwd=p, env={**lib.ENV, "PHOREST_ROOT": str(p)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         end = time.time() + 60
         while not (p / "reached").exists():
@@ -1042,7 +1042,7 @@ def land_ctrl_c():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-    x = subprocess.Popen([lib.WTT, "land", "w", "--json"], cwd=p, env={**lib.ENV, "WTT_ROOT": str(p)}, stdin=side, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=own)
+    x = subprocess.Popen([lib.PHOREST, "land", "w", "--json"], cwd=p, env={**lib.ENV, "PHOREST_ROOT": str(p)}, stdin=side, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=own)
     try:
         end = time.time() + 60
         while not (p / "reached").exists():
@@ -1085,8 +1085,8 @@ echo "{name} $(printf '%s ' "$@" | tr '\\n' ' ')" >> '{p}/calls'
 [ {when} = after ] && kill -INT -$PPID
 exit $code
 """)
-        env = {**lib.ENV, **DATES, "WTT_ROOT": str(p), "PATH": f"{p}/bin:{lib.ENV['PATH']}", "WTT_JOBS": "1"}
-        x = subprocess.run([lib.WTT, "land", "w", "--json"], cwd=p, env=env, stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True, timeout=60)
+        env = {**lib.ENV, **DATES, "PHOREST_ROOT": str(p), "PATH": f"{p}/bin:{lib.ENV['PATH']}", "PHOREST_JOBS": "1"}
+        x = subprocess.run([lib.PHOREST, "land", "w", "--json"], cwd=p, env=env, stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True, timeout=60)
         return x, (p / "calls").read_text().splitlines()
 
     x, calls = pressed(moved(base, place("land_ctrl_c_0")), 0, "never")
@@ -1133,7 +1133,7 @@ def land_signed():
 @check("live", "the hooks pre-merge-commit and commit-msg are named when git would run them, and have not run")
 def land_hooks():
     def named(p, *names, **kw):
-        out = wtt(p, "land", "w", "--json", **kw)
+        out = phorest(p, "land", "w", "--json", **kw)
         same(out.returncode, 0, out)
         said = out.stderr.decode()
         same([n in said for n in ("pre-merge-commit", "commit-msg")], [n in names for n in ("pre-merge-commit", "commit-msg")], said)
@@ -1193,12 +1193,12 @@ def land_text():
     neon = " ".join("".join(c[0] for c in l if c[1] == (184, 44, 255)) for l in lines)
     assert git(r, "rev-parse", "main")[:10] in neon and trash(p)[0]["id"] in neon, text
     assert len({len(l) for l in lines}) == 1 and "2 commits ahead of origin" in text[-1] and "nothing is pushed" in text[-1], text
-    out = wtt(p, "land", "two")
+    out = phorest(p, "land", "two")
     same((out.returncode, out.stderr), (0, b""))
     text = out.stdout.decode()
     assert b"\x1b" not in out.stdout and "4 commits ahead of origin" in text and git(r, "rev-parse", "main")[:10] in text, text
     git(r, "remote", "remove", "origin")
-    text = wtt(p, "land", "three").stdout.decode()
+    text = phorest(p, "land", "three").stdout.decode()
     assert "nothing is pushed" in text and "ahead" not in text, text
 
 

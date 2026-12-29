@@ -1,4 +1,4 @@
-"""What every check needs: a place, an environment built from nothing, repositories, and a way to run wtt and git.
+"""What every check needs: a place, an environment built from nothing, repositories, and a way to run phorest and git.
 
 A check drives the built program from outside and says where its answer comes from:
   live       git, du or lsof, run at that moment
@@ -20,7 +20,7 @@ import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WTT = ROOT / "target/release/wtt"
+PHOREST = ROOT / "target/release/phorest"
 TMP = ROOT / "tmp" / f"check-{os.getpid()}"
 SOURCES = ("live", "recorded", "published", "rule")
 CHECKS = []
@@ -41,7 +41,7 @@ ENV = dict(
     GIT_EDITOR="true",
     GIT_TERMINAL_PROMPT="0",
     LC_ALL="en_US.UTF-8",
-    WTT_JOBS="2",
+    PHOREST_JOBS="2",
 )
 
 
@@ -73,7 +73,7 @@ def cleanup():
 
 
 def place(name):
-    """An empty folder for one check. It is also the WTT_ROOT of that check."""
+    """An empty folder for one check. It is also the PHOREST_ROOT of that check."""
     d = TMP / name
     d.mkdir(parents=True)
     return d
@@ -140,16 +140,16 @@ def worktree(r, name, *args, at=None, start="HEAD"):
     return path
 
 
-def wtt(place, *args, cwd=None, env=None):
-    return run([WTT, *args], cwd or place, {"WTT_ROOT": str(place), **(env or {})})
+def phorest(place, *args, cwd=None, env=None):
+    return run([PHOREST, *args], cwd or place, {"PHOREST_ROOT": str(place), **(env or {})})
 
 
 def on_terminal(place, *args, columns=100, cwd=None, env=None):
-    """What wtt writes to a terminal of this width, as bytes. PH_PANE in env makes it a pane of a ph that is not there."""
+    """What phorest writes to a terminal of this width, as bytes. PH_PANE in env makes it a pane of a ph that is not there."""
     main, side = pty.openpty()
     fcntl.ioctl(side, termios.TIOCSWINSZ, struct.pack("HHHH", 50, columns, 0, 0))
-    env = {**ENV, "WTT_ROOT": str(place), "TERM": "xterm-256color", **(env or {})}
-    p = subprocess.Popen([WTT, *map(str, args)], cwd=cwd or place, env=env, stdin=subprocess.DEVNULL, stdout=side, stderr=side)
+    env = {**ENV, "PHOREST_ROOT": str(place), "TERM": "xterm-256color", **(env or {})}
+    p = subprocess.Popen([PHOREST, *map(str, args)], cwd=cwd or place, env=env, stdin=subprocess.DEVNULL, stdout=side, stderr=side)
     os.close(side)
     out = b""
     try:
@@ -186,14 +186,14 @@ def cells(out):
 
 
 def answer(place, *args, code=0, **kw):
-    """The one JSON document wtt prints, with the exit code checked."""
-    r = wtt(place, *args, "--json", **kw)
+    """The one JSON document phorest prints, with the exit code checked."""
+    r = phorest(place, *args, "--json", **kw)
     assert r.returncode == code, f"exit {r.returncode}, not {code}: {r.stdout[:500]} {r.stderr.decode()[:500]}"
     return json.loads(r.stdout)
 
 
 def listed(place, *args, **kw):
-    """wtt list as a dictionary by path."""
+    """phorest list as a dictionary by path."""
     ws = answer(place, "list", *args, **kw)["worktrees"]
     got = {w["path"]: w for w in ws}
     assert len(got) == len(ws), "a path is listed twice"

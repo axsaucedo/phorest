@@ -36,9 +36,9 @@ Why: the local copy of a remote branch stays after the branch is deleted there, 
 
 ## Known caches do not block, and go to the trash with the rest
 
-A folder that git ignores and that is named `target`, `node_modules`, `.venv` or `__pycache__` is no blocker, wherever it lies. A repository inside one is, since an editable install clones into `.venv/src` and somebody may have committed there. `remove`, `clean` and `land` look for that. `wtt list` does not, because a cache can hold a hundred thousand files, so a worktree can look free in the list and be refused. Everything else ignored is data. The whole folder moves to the trash, caches included.
+A folder that git ignores and that is named `target`, `node_modules`, `.venv` or `__pycache__` is no blocker, wherever it lies. A repository inside one is, since an editable install clones into `.venv/src` and somebody may have committed there. `remove`, `clean` and `land` look for that. `phorest list` does not, because a cache can hold a hundred thousand files, so a worktree can look free in the list and be refused. Everything else ignored is data. The whole folder moves to the trash, caches included.
 
-Why: one rule without exceptions is simpler and safer than deleting caches at once. The price is that disk is freed 14 days late, or at once with `wtt trash --purge --days 0`.
+Why: one rule without exceptions is simpler and safer than deleting caches at once. The price is that disk is freed 14 days late, or at once with `phorest trash --purge --days 0`.
 
 ## A removal moves, and never deletes
 
@@ -54,7 +54,7 @@ Why: a move within one disk is one step that either happened or did not, and a r
 
 ## A restore gives back everything and overwrites nothing
 
-`wtt restore ID` gives back files, modes, links, times, index, HEAD, branch, the reflog of the branch and an operation in progress. If anything is at the path, even an empty folder, or the branch name is taken, it refuses.
+`phorest restore ID` gives back files, modes, links, times, index, HEAD, branch, the reflog of the branch and an operation in progress. If anything is at the path, even an empty folder, or the branch name is taken, it refuses.
 
 ## A cut-off removal is live and can be finished either way
 
@@ -64,7 +64,7 @@ Why: every step can be stopped and run again, so a process that dies leaves the 
 
 ## Only a purge deletes, and only in the trash
 
-A purge takes trash older than 14 days. It runs at the end of `remove`, `clean` and `land` in the repositories they touched, and `wtt trash --purge [--days N]` runs it everywhere. It says what it purged. What a program still uses is not purged, and nothing is when `lsof` gives no answer.
+A purge takes trash older than 14 days. It runs at the end of `remove`, `clean` and `land` in the repositories they touched, and `phorest trash --purge [--days N]` runs it everywhere. It says what it purged. What a program still uses is not purged, and nothing is when `lsof` gives no answer.
 
 ## clean waits 24 hours
 

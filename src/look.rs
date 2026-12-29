@@ -1,4 +1,4 @@
-//! The look of everything wtt draws for a person: phactory's purple neon. ADR-002 says what each colour is for, and the
+//! The look of everything phorest draws for a person: phactory's purple neon. ADR-002 says what each colour is for, and the
 //! numbers are phactory's.
 
 use std::env;
@@ -71,7 +71,7 @@ pub fn span(ink: Ink, text: impl Into<String>) -> Vec<Span> {
     vec![(ink, text.into())]
 }
 
-/// Where text goes. Each stream is asked by itself: `wtt go` in the zsh function has a pipe for its answer and the
+/// Where text goes. Each stream is asked by itself: `phorest go` in the zsh function has a pipe for its answer and the
 /// terminal for what went wrong.
 #[derive(Clone, Copy, PartialEq)]
 pub enum To {

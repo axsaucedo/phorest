@@ -1,4 +1,4 @@
-//! wtt: every git worktree of every repository, from one program.
+//! phorest: every git worktree of every repository, from one program.
 
 mod effects;
 mod facts;
@@ -33,14 +33,14 @@ const USAGE: [(&str, &str); 13] = [
     ("trash [--purge [--days N]]", "what can be restored, and how much disk it takes"),
     ("", "--purge: delete for good what is older than 14 or N days"),
     ("update [--repo PATH]", "fast-forwards main to origin in every repository"),
-    ("shell", "eval \"$(wtt shell)\" lets wtt go and the screen cd"),
+    ("shell", "eval \"$(phorest shell)\" lets phorest go and the screen cd"),
 ];
 
 fn print_usage(to: To) {
     let rows = USAGE.iter().map(|(c, what)| vec![span(Ink::Glow, *c), span(Ink::Text, *what)]).collect();
-    let mut lines = vec![Line::Title("usage: wtt COMMAND [--json]".into())];
+    let mut lines = vec![Line::Title("usage: phorest COMMAND [--json]".into())];
     lines.extend(look::rows(rows, &[], &[1], to));
-    look::panel(to, lines, span(DIM, "wtt alone opens the screen. It looks in WTT_ROOT, or in ~/Programming"));
+    look::panel(to, lines, span(DIM, "phorest alone opens the screen. It looks in PHOREST_ROOT, or in ~/Programming"));
 }
 
 /// Why the program ends without doing what was asked: the exit code, the text, and more fields for --json.
@@ -69,7 +69,7 @@ struct Args {
 }
 
 fn main() {
-    // Rust ignores SIGPIPE, and then `wtt list | head` ends in a panic.
+    // Rust ignores SIGPIPE, and then `phorest list | head` ends in a panic.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let raw: Vec<OsString> = env::args_os().skip(1).collect();
     let before_dashes = raw.iter().take_while(|a| *a != "--");
@@ -89,7 +89,7 @@ fn main() {
             let matches: Vec<&str> =
                 more["matches"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             if matches.len() > 1 {
-                let mut lines = vec![Line::Title(format!("wtt: {text}"))];
+                let mut lines = vec![Line::Title(format!("phorest: {text}"))];
                 lines.extend(matches.iter().map(|p| Line::Row(span(Ink::Glow, plain(p)))));
                 look::panel(To::Err, lines, number_of(matches.len(), "worktree"));
             } else {
@@ -106,7 +106,7 @@ fn main() {
 
 /// Red is for this alone: something went wrong.
 fn complain(text: &str) {
-    look::line(To::Err, &[(look::RED, "wtt: ".to_string()), (Ink::Text, text.to_string())]);
+    look::line(To::Err, &[(look::RED, "phorest: ".to_string()), (Ink::Text, text.to_string())]);
 }
 
 /// Something to know that is not an error.
@@ -200,7 +200,7 @@ fn read_repos(only: Option<&PathBuf>, all: bool) -> Result<(Vec<Repo>, Vec<Strin
         Some(p) => vec![git::discover(p).ok_or_else(|| failed(format!("{}: no repository there", p.display())))?],
         None => {
             let home = || env::home_dir().map(|h| h.join("Programming").into_os_string());
-            let roots = env::var_os("WTT_ROOT").or_else(home).unwrap_or_default();
+            let roots = env::var_os("PHOREST_ROOT").or_else(home).unwrap_or_default();
             let mut found = git::walk(env::split_paths(&roots));
             found.extend(env::current_dir().ok().and_then(|d| git::discover(&d)));
             found
@@ -455,15 +455,15 @@ fn go(args: &Args) -> Result<(), Failure> {
     Ok(())
 }
 
-/// A program cannot change the folder of the shell that started it, a function can. What `wtt go` prints is not always a
+/// A program cannot change the folder of the shell that started it, a function can. What `phorest go` prints is not always a
 /// folder: with --json or --help it is shown as it is. The screen prints nothing when no worktree is chosen.
-const SHELL: &str = r#"wtt() {
+const SHELL: &str = r#"phorest() {
   if (( $# )) && [[ $1 != go ]]; then
-    command wtt "$@"
+    command phorest "$@"
     return
   fi
   local out
-  out=$(command wtt "$@") || { local code=$?; [[ -n $out ]] && print -r -- "$out"; return $code; }
+  out=$(command phorest "$@") || { local code=$?; [[ -n $out ]] && print -r -- "$out"; return $code; }
   if [[ -d $out ]]; then
     builtin cd -- "$out"
   elif [[ -n $out ]]; then
@@ -568,7 +568,7 @@ fn to_remove<'a>(repos: &'a [Repo], word: &OsStr) -> Result<Found<'a>, Failure> 
         let (done, half): (Vec<_>, Vec<_>) = held.iter().partition(|(_, t)| t.note.as_ref().is_some_and(|n| n.done));
         if let ([], [.., (_, t)]) = (&half[..], &done[..]) {
             let name = plain(&word.to_string_lossy());
-            return Err(failed(format!("{name} is in the trash already. wtt restore {} brings it back", id_of(t))));
+            return Err(failed(format!("{name} is in the trash already. phorest restore {} brings it back", id_of(t))));
         }
         found = half;
     }
@@ -634,7 +634,7 @@ fn remove(args: &Args) -> Result<(), Failure> {
         lines.extend(reason_rows(&done.forced, false, true, To::Out));
     }
     lines.extend(purged_lines(&purged));
-    let foot = vec![(DIM, "wtt restore ".into()), (Ink::Glow, done.trashed.id), (DIM, " brings it back".into())];
+    let foot = vec![(DIM, "phorest restore ".into()), (Ink::Glow, done.trashed.id), (DIM, " brings it back".into())];
     look::panel(To::Out, lines, foot);
     Ok(())
 }
@@ -668,7 +668,7 @@ fn trash(args: &Args) -> Result<(), Failure> {
     foot.extend([
         (DIM, ", ".into()),
         (Ink::Glow, human(total)),
-        (DIM, " on disk, wtt restore ID brings one back".into()),
+        (DIM, " on disk, phorest restore ID brings one back".into()),
     ]);
     look::panel(To::Out, lines, foot);
     if errors.is_empty() { Ok(()) } else { Err(failure) }
@@ -763,11 +763,11 @@ fn clean(args: &Args) -> Result<(), Failure> {
         lines.extend(removed(&done.removed));
         lines.extend(purged_lines(&done.purged));
         foot = number_of(done.removed.len(), "worktree");
-        foot.push((DIM, " removed, wtt restore ID brings one back".into()));
+        foot.push((DIM, " removed, phorest restore ID brings one back".into()));
     } else {
         lines.push(Line::Title("finished".into()));
         lines.extend(list_lines(&done.finished.iter().collect::<Vec<_>>(), false));
-        foot.push((DIM, " can go, wtt clean --yes moves them to the trash".into()));
+        foot.push((DIM, " can go, phorest clean --yes moves them to the trash".into()));
     }
     if !done.kept.is_empty() {
         lines.push(Line::Title("finished, but kept".into()));
@@ -825,7 +825,7 @@ fn next_step(kind: &str) -> &'static str {
         "other-disk" => "the trash is on the disk of the git folder, so it cannot be moved there in one step",
         "missing" => "git worktree repair finds it if you moved it, git worktree prune forgets it if it is gone",
         "unknown" => "without an answer nothing is removed",
-        "recent" => "wtt remove takes it also now",
+        "recent" => "phorest remove takes it also now",
         _ => "",
     }
 }
@@ -850,7 +850,7 @@ fn restore(args: &Args) -> Result<(), Failure> {
     let name = plain(&word.to_string_lossy());
     let (repo, tree) = match found[..] {
         [one] => one,
-        [] => return Err(failed(format!("{name} is not in the trash. wtt trash lists what is"))),
+        [] => return Err(failed(format!("{name} is not in the trash. phorest trash lists what is"))),
         _ => {
             // The shortest form that tells them apart.
             let form =

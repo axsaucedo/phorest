@@ -25,7 +25,7 @@ def new_makes_what_git_makes(world):
         twin.git("fetch", "-q")
         twin.git("merge", "-q", "--ff-only", "origin/main")
         path = twin.wt("fix/one")
-        a = world.wtt("new", "fix/one", "--repo", r.path)
+        a = world.phorest("new", "fix/one", "--repo", r.path)
         mine = r.path / ".github/worktrees/fix/one"
         same((nfc(a["path"]), a["branch"], a["update"]), (nfc(mine), "fix/one", "updated"), "the answer")
         same(r.refs(), twin.refs(), "the branches")
@@ -41,7 +41,7 @@ def new_makes_what_git_makes(world):
 def new_goes_to_the_main_checkout(world, start):
     r, w = lost.one(world)
     cwd = {"main folder": r.path, "subfolder": r.path / "dir", "worktree": w}[start]
-    world.wtt("new", "one", cwd=cwd)
+    world.phorest("new", "one", cwd=cwd)
     true((r.path / ".github/worktrees/one/a.txt").is_file(), "the worktree lies in the main checkout")
 
 @check("new", "rule")
@@ -50,14 +50,14 @@ def new_excludes_its_folder_once(world):
     exclude = r.path / ".git/info/exclude"
     exclude.write_text("mine.txt")
     for name in ("one", "two"):
-        world.wtt("new", name, cwd=r.path)
+        world.phorest("new", name, cwd=r.path)
     put(r.path / "mine.txt", "m\n")
     same(r.git("status", "--porcelain"), "", "main shows neither the worktrees nor what was excluded before")
     same(len(exclude.read_text().splitlines()), 2, "the exclude file has one more line")
     covered = world.repo("covered")
     covered.commit(__gitignore=".github/worktrees/\n")
     (covered.path / ".git/info/exclude").write_text("")
-    world.wtt("new", "one", cwd=covered.path)
+    world.phorest("new", "one", cwd=covered.path)
     same((covered.path / ".git/info/exclude").read_text(), "", "nothing is added when .gitignore covers the folder")
 
 @check("new", "rule", "branch here", "branch on origin", "folder with files", "empty folder", "file", "diverged", "main blocked")
@@ -82,7 +82,7 @@ def new_refuses(world, why):
             put(r.path / "far.txt", "mine\n")
     r.git("fetch", "-q")
     before, place = r.everything(), lib.files(r.path / ".github")
-    world.wtt("new", "one", cwd=r.path, code=1)
+    world.phorest("new", "one", cwd=r.path, code=1)
     same(r.everything(), before, "a refusal changes nothing")
     same(lib.files(r.path / ".github"), place, "what is at the place stays")
 
@@ -95,7 +95,7 @@ def new_goes_on(world, state):
         r.git("remote", "set-url", "origin", world.dir / "nowhere.git")
     if state == "ahead":
         r.commit(near__txt="near\n")
-    a = world.wtt("new", "one", cwd=r.path)
+    a = world.phorest("new", "one", cwd=r.path)
     same(a["update"], state, "the state of main")
     same(r.git("rev-parse", "refs/heads/one"), main_of(r), "the branch starts at main")
 
@@ -158,7 +158,7 @@ def update_result(world, case):
     before, old = r.everything(), main_of(r)
     remote = r.git("for-each-ref", cwd=bare)
     top = r.git("rev-parse", "main", cwd=bare)
-    a = world.wtt("update", code=1 if result in ("unreachable", "diverged", "blocked") else 0)
+    a = world.phorest("update", code=1 if result in ("unreachable", "diverged", "blocked") else 0)
     same([(x["repo"], x["main"], x["result"]) for x in a["repos"]], [(str(r.path), "main", result)], "the answer")
     same(main_of(r), top if result == "updated" else old, "main, against the remote itself")
     same(r.git("for-each-ref", cwd=bare), remote, "nothing is pushed")
@@ -177,9 +177,9 @@ def update_does_every_repository(world):
     for n in ("one", "two", "bad"):
         _, other = repos[n].origin()
         (u_diverged if n == "bad" else u_updated)(repos[n], other)
-    a = world.wtt("update", code=1)
+    a = world.phorest("update", code=1)
     same({os.path.basename(x["repo"]): x["result"] for x in a["repos"]}, {"one": "updated", "two": "updated", "none": "no-remote", "bad": "diverged"}, "all results")
-    a = world.wtt("update", "--repo", repos["one"].path)
+    a = world.phorest("update", "--repo", repos["one"].path)
     same([(x["repo"], x["result"]) for x in a["repos"]], [(str(repos["one"].path), "current")], "one repository")
 
 @check("update", "rule")
@@ -189,7 +189,7 @@ def a_remote_that_hangs_is_given_up(world):
         s.bind(("127.0.0.1", 0))
         s.listen()
         r.git("remote", "add", "origin", f"git://127.0.0.1:{s.getsockname()[1]}/x")
-        same(world.wtt("update", code=1)["repos"][0]["result"], "unreachable", "the result, after 30 seconds")
+        same(world.phorest("update", code=1)["repos"][0]["result"], "unreachable", "the result, after 30 seconds")
 
 def twins(world, prepare):
     """The same repository twice. Commit ids are the same, since the dates are set."""
@@ -238,7 +238,7 @@ def land_is_a_merge_commit(world, case):
         w = r.path / ".github/worktrees/w"
         before, old = r.state(w), main_of(r)
         twin.git("merge", "-q", "--no-ff", "-m", "twin", "w")
-        a = world.wtt("land", "w")
+        a = world.phorest("land", "w")
         same(a["commit"], main_of(r), "the commit is main")
         for what in ("%T", "%P"):
             same(r.git("log", "-1", f"--format={what}", "main"), twin.git("log", "-1", f"--format={what}", "main"), f"tree and parents, {what}")
@@ -249,7 +249,7 @@ def land_is_a_merge_commit(world, case):
         same(r.git("status", "--porcelain"), twin.git("status", "--porcelain"), "the status of the main checkout")
         same({k: v[:2] for k, v in mine["files"].items()}, {k: v[:2] for k, v in theirs["files"].items()}, "the files of the main checkout")
         lost.is_gone(world, r, w, a["removed"])
-        world.wtt("restore", a["removed"]["id"])
+        world.phorest("restore", a["removed"]["id"])
         same(r.state(w), before, "the landed worktree after a restore")
     finally:
         twin.world.close()
@@ -301,7 +301,7 @@ def land_stops(world, case):
     if case == "conflict":
         true(r.git("merge-tree", "--write-tree", "main", "w", ok=False)[0] == "1", "fixture: git sees a conflict")
     before = r.everything()
-    world.wtt("land", w, code=1)
+    world.phorest("land", w, code=1)
     same(r.everything(), before, "a landing that stops changes nothing")
 
 BLOCKS = ("untracked", "ignored", "assume_unchanged", "locked", "open_file_of_a_program", "many_together", "nested")
@@ -316,7 +316,7 @@ def land_is_blocked(world, name):
     if name == "many_together":
         r.git("checkout", "-q", "-B", "w", cwd=w)
     before = r.everything()
-    lost.named(world.wtt("land", w, code=1)["blockers"], wanted - {"commits"}, extra, names)
+    lost.named(world.phorest("land", w, code=1)["blockers"], wanted - {"commits"}, extra, names)
     same(r.everything(), before, "a blocked landing changes nothing")
 
 @check("land", "rule")
@@ -324,10 +324,10 @@ def a_landed_one_is_only_removed(world):
     r = world.repo()
     w = r.merged("w")
     before, old = r.state(w), main_of(r)
-    a = world.wtt("land", "w")
+    a = world.phorest("land", "w")
     same((a["commit"], main_of(r)), (None, old), "no second merge")
     lost.is_gone(world, r, w, a["removed"])
-    world.wtt("restore", a["removed"]["id"])
+    world.phorest("restore", a["removed"]["id"])
     same(r.state(w), before, "the worktree after a restore")
 
 @check("land", "live")
@@ -343,11 +343,11 @@ def a_killed_landing_goes_on_when_run_again(world):
         usual = usual if i else took
         where = f"landing {i}, killed after {delay:.3f} of {usual:.3f} s"
         if w.exists():
-            world.wtt("land", f"w{i}")
+            world.phorest("land", f"w{i}")
         same(r.git("log", "--merges", "--format=%P", "main"), f"{old} {tip}", f"{where}: one merge commit")
         same(r.git("status", "--porcelain"), "", f"{where}: the main checkout is clean")
-        t, = [t for t in world.wtt("trash")["trash"] if t["repo"] == str(r.path)]
-        world.wtt("restore", t["id"])
+        t, = [t for t in world.phorest("trash")["trash"] if t["repo"] == str(r.path)]
+        world.phorest("restore", t["id"])
         same(r.state(w), before, f"{where}: the worktree after a restore")
 
 @check("land", "live", "nowhere", "in another worktree")
@@ -359,7 +359,7 @@ def land_when_main_is_checked_out(world, where):
     m = r.path / ".github/worktrees/m"
     if where != "nowhere":
         r.git("worktree", "add", "-q", m, "main")
-    world.wtt("land", "w", cwd=r.path)
+    world.phorest("land", "w", cwd=r.path)
     same(r.git("log", "-1", "--format=%P", "refs/heads/main"), f"{old} {tip}", "the parents")
     same(r.git("symbolic-ref", "HEAD"), "refs/heads/side", "the main checkout stays on its branch")
     for path in [r.path] + ([m] if m.exists() else []):
@@ -371,7 +371,7 @@ def land_brings_main_up_to_date_first(world):
     bare, other = r.origin()
     r.commit(w, x__txt="x\n")
     far, tip = move_origin(r, other), r.git("rev-parse", "w")
-    world.wtt("land", "w")
+    world.phorest("land", "w")
     same(r.git("log", "-1", "--format=%P", "main"), f"{far} {tip}", "the first parent is the new main of the remote")
     same(r.git("rev-parse", "main", cwd=bare), far, "nothing is pushed")
 
@@ -381,13 +381,13 @@ def land_goes_on_without_the_remote(world):
     r.origin()
     r.commit(w, x__txt="x\n")
     u_unreachable(r, None)
-    same(world.wtt("land", "w")["commit"], main_of(r), "main is the merge commit")
+    same(world.phorest("land", "w")["commit"], main_of(r), "main is the merge commit")
 
 @check("land", "rule")
 def land_purges_old_trash(world):
     r = world.repo()
     old, young = lost.aged(world, r, 15, 13).values()
     r.wt("w", own=True)
-    a = world.wtt("land", "w")
+    a = world.phorest("land", "w")
     same([t["id"] for t in a["purged"]], [old], "what the purge names")
     same(set(lost.trash_ids(world)), {young, a["removed"]["id"]}, "what is left in the trash")

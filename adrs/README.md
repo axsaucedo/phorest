@@ -2,7 +2,7 @@
 
 These files are the architecture of this repository as it is now, one per area, and the single source of truth. A change that alters a decision edits its file in the same change, and git history is the log. Where a file and the code disagree, the code wins and the file is fixed in the same change.
 
-phorest is one program, `wtt`, for many git worktrees at once: it lists the worktrees of every repository, says which are finished or blocked, makes, enters, lands and removes them, and keeps what it removes in a trash for 14 days.
+phorest is one program for many git worktrees at once: it lists the worktrees of every repository, says which are finished or blocked, makes, enters, lands and removes them, and keeps what it removes in a trash for 14 days.
 
 | File | Covers |
 |---|---|
@@ -35,7 +35,7 @@ It needs a Mac with git, zsh, Rust and uv. `make` lists the targets.
 | Command | Does |
 |---|---|
 | `make setup` | fetches the crates, and installs into `.venv` what the checks read the screen with |
-| `make build` | builds `target/release/wtt` |
+| `make build` | builds `target/release/phorest` |
 | `make run` | opens the screen, or runs a command with `ARGS="list --size"` |
 | `make test` | runs the checks in `check/`, or the matching ones with `ONLY=word` |
 | `make holdout` | runs the checks in `holdout/` |

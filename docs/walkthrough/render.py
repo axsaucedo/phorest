@@ -90,7 +90,7 @@ class Tour(Terminal):
         self.press("\x0c")
         self.quiet()
 
-    def open(self, line="wtt"):
+    def open(self, line="phorest"):
         self.begin()
         assert line in text, f"not in WALKTHROUGH.md: {line}"
         self.press(line, ENTER)
@@ -114,7 +114,7 @@ def tour(t):
     t.picture("03-filter")
     t.press(ENTER), t.until(t.at_prompt)
 
-    t.open("wtt && git branch --show-current")
+    t.open("phorest && git branch --show-current")
     t.press("/", *"pay"), t.until("1 of 8"), t.press(ENTER)
     t.until(t.at_prompt)
     t.picture("04-enter")
@@ -130,18 +130,18 @@ def tour(t):
     t.press(ESCAPE), t.gone("stays where it is"), t.leave()
 
     for name, *lines in (
-        ("07-list", "wtt list --size"),
-        ("08-new", "wtt new coupons", "wtt go coup", "git status"),
-        ("09-go", "wtt go dark", "git branch --show-current", "wtt go ar"),
-        ("10-diff", "wtt go dark", "wtt diff payment"),
-        ("11-busy", "wtt go robot", "sleep 600 &", "wtt go dark", "wtt remove factory/robot-arm --force", "kill $!"),
-        ("12-trash", "wtt remove payment", "wtt remove payment --force", "wtt trash"),
-        ("13-restore", "wtt restore payment", "wtt go payment", "git status --short --ignored"),
-        ("14-clean", "wtt clean", "wtt clean --yes"),
-        ("15-update", "wtt update"),
-        ("16-land", "wtt land receipts", "git --no-pager log --graph --oneline -5"),
-        ("17-json", "wtt list --json | python3 -m json.tool | head -24"),
-        ("18-colours", "(unset PH_PANE; wtt list)", "NO_COLOR=1 wtt list"),
+        ("07-list", "phorest list --size"),
+        ("08-new", "phorest new coupons", "phorest go coup", "git status"),
+        ("09-go", "phorest go dark", "git branch --show-current", "phorest go ar"),
+        ("10-diff", "phorest go dark", "phorest diff payment"),
+        ("11-busy", "phorest go robot", "sleep 600 &", "phorest go dark", "phorest remove factory/robot-arm --force", "kill $!"),
+        ("12-trash", "phorest remove payment", "phorest remove payment --force", "phorest trash"),
+        ("13-restore", "phorest restore payment", "phorest go payment", "git status --short --ignored"),
+        ("14-clean", "phorest clean", "phorest clean --yes"),
+        ("15-update", "phorest update"),
+        ("16-land", "phorest land receipts", "git --no-pager log --graph --oneline -5"),
+        ("17-json", "phorest list --json | python3 -m json.tool | head -24"),
+        ("18-colours", "(unset PH_PANE; phorest list)", "NO_COLOR=1 phorest list"),
     ):
         t.begin()
         for line in lines:
@@ -210,7 +210,7 @@ class Film:
 def film_screen(t):
     """The screen: look, see what one changed, be stopped, remove a finished one and bring it back."""
     f = Film(t)
-    t.press("wtt"), f.shot("wtt", "in a shell", 1.2)
+    t.press("phorest"), f.shot("phorest", "in a shell", 1.2)
     t.press(ENTER), t.until("on disk"), t.until(lambda: "reading" not in t.text())
     f.shot("", "every worktree of every repository", 3.5)
     for _ in range(2):
@@ -246,12 +246,12 @@ def film_commands(t):
     """The same from the command line: clean up, look into the trash, restore, land."""
     f = Film(t)
     for command, label, seconds in (
-        ("wtt list", "the same list as text, or with --json", 4),
-        ("wtt clean", "what is finished, and what it keeps and why", 4.5),
-        ("wtt clean --yes", "only now they go, to the trash", 4),
-        ("wtt restore login", "a restore brings one back as it was", 3.5),
-        ("wtt remove payment", "work that is only there stops a removal", 4.5),
-        ("wtt land receipts", "a landing is a merge commit on main and a removal", 4.5),
+        ("phorest list", "the same list as text, or with --json", 4),
+        ("phorest clean", "what is finished, and what it keeps and why", 4.5),
+        ("phorest clean --yes", "only now they go, to the trash", 4),
+        ("phorest restore login", "a restore brings one back as it was", 3.5),
+        ("phorest remove payment", "work that is only there stops a removal", 4.5),
+        ("phorest land receipts", "a landing is a merge commit on main and a removal", 4.5),
         ("git --no-pager log --graph --oneline -4", "and nothing is ever pushed", 4.5),
     ):
         t.type(command, before=lambda: f.shot("", label, 1))

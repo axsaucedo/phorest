@@ -21,7 +21,7 @@ pub struct Repo {
     /// Where git answers for this repository. Not always `path`: that checkout may be broken.
     pub dir: PathBuf,
     pub trees: Vec<Tree>,
-    /// Those that wtt has removed and that can be restored. They are in `trees` no more.
+    /// Those that phorest has removed and that can be restored. They are in `trees` no more.
     pub trash: Vec<Tree>,
     refs: OnceLock<Refs>,
     commits: OnceLock<HashMap<String, Commit>>,
@@ -150,7 +150,7 @@ pub struct Tree {
     pub note: Option<Note>,
 }
 
-/// What wtt writes as the lock reason of a worktree that it removes. It holds all that a restore needs, so there is no
+/// What phorest writes as the lock reason of a worktree that it removes. It holds all that a restore needs, so there is no
 /// file of our own.
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
@@ -172,7 +172,7 @@ pub struct Note {
     pub shared: bool,
     /// A purge has begun, so the folder is not whole any more.
     pub purge: bool,
-    /// The files `.git` and `gitdir`, if they are not as wtt writes them, for example with relative paths.
+    /// The files `.git` and `gitdir`, if they are not as phorest writes them, for example with relative paths.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointers: Option<(String, String)>,
 }
@@ -281,7 +281,7 @@ impl Temp {
     pub fn new() -> Option<Temp> {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let t = Temp(env::temp_dir().join(format!("wtt-{}-{n}", std::process::id())));
+        let t = Temp(env::temp_dir().join(format!("phorest-{}-{n}", std::process::id())));
         fs::create_dir(&t.0).ok().map(|_| t)
     }
 
@@ -320,9 +320,9 @@ pub fn merged_tree(repo: &Repo, base: Option<&str>, main: &str, branch: &str) ->
     line(&mut c)
 }
 
-/// The results of `f` in the order of `items`, WTT_JOBS at a time.
+/// The results of `f` in the order of `items`, PHOREST_JOBS at a time.
 pub fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let jobs = env::var("WTT_JOBS").ok().and_then(|j| j.parse().ok()).filter(|j| *j > 0);
+    let jobs = env::var("PHOREST_JOBS").ok().and_then(|j| j.parse().ok()).filter(|j| *j > 0);
     let jobs = jobs.unwrap_or_else(|| thread::available_parallelism().map_or(4, |n| n.get()));
     let next = AtomicUsize::new(0);
     let work = || {

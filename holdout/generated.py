@@ -1,7 +1,7 @@
 """ADR-001 again, with random contents, histories and commands, against our own model of what must exist.
 
 'generated' makes and lands branches with plain git, so it needs only remove, clean, restore and trash.
-'generated-all' uses wtt new and wtt land as well."""
+'generated-all' uses phorest new and phorest land as well."""
 import random
 from types import SimpleNamespace
 
@@ -25,7 +25,7 @@ class Model:
         return w.kinds | ({"commits"} if w.own and not w.landed else set())
 
     def refused(self, w, *command):
-        same(lost.kinds(self.world.wtt(*command, code=1)["blockers"]), self.kinds(w), "the kinds that are named")
+        same(lost.kinds(self.world.phorest(*command, code=1)["blockers"]), self.kinds(w), "the kinds that are named")
 
     def into_trash(self, w, t):
         same((lib.nfc(t["path"]), t["branch"], t["head"]), (lib.nfc(w.path), w.name, w.head), "what was removed")
@@ -39,7 +39,7 @@ class Model:
         self.n += 1
         if self.full:
             path = self.r.path / ".github/worktrees" / name
-            same(self.world.wtt("new", name, "--repo", self.r.path)["path"], str(path), "the path of the new worktree")
+            same(self.world.phorest("new", name, "--repo", self.r.path)["path"], str(path), "the path of the new worktree")
         else:
             path = self.r.wt(name)
         self.live[name] = SimpleNamespace(name=name, path=path, kinds=set(), used=set(), own=False, landed=None, fresh=self.full)
@@ -74,7 +74,7 @@ class Model:
                 if w.kinds:
                     return self.refused_land(w)
                 old = self.r.git("rev-parse", "main")
-                a = self.world.wtt("land", w.name)
+                a = self.world.phorest("land", w.name)
                 same(self.r.git("log", "-1", "--format=%P", "main"), f"{old} {w.head}", "the parents of the landed commit")
                 w.landed = "merged"
                 return self.into_trash(w, a["removed"])
@@ -82,7 +82,7 @@ class Model:
             w.landed = "merged"
 
     def refused_land(self, w):
-        same(lost.kinds(self.world.wtt("land", w.name, code=1)["blockers"]), w.kinds, "the kinds that stop a landing")
+        same(lost.kinds(self.world.phorest("land", w.name, code=1)["blockers"]), w.kinds, "the kinds that stop a landing")
 
     def squash(self, w):
         if w.own and not w.landed:
@@ -93,10 +93,10 @@ class Model:
         if self.kinds(w):
             self.refused(w, "remove", w.name)
         else:
-            self.into_trash(w, self.world.wtt("remove", w.name)["removed"])
+            self.into_trash(w, self.world.phorest("remove", w.name)["removed"])
 
     def force(self, w):
-        a = self.world.wtt("remove", w.name, "--force")
+        a = self.world.phorest("remove", w.name, "--force")
         same(lost.kinds(a["forced"]), self.kinds(w), "what was forced is named")
         self.into_trash(w, a["removed"])
 
@@ -104,7 +104,7 @@ class Model:
         may = {n for n, w in self.live.items() if w.landed and not w.kinds}
         # A HEAD that a new or a restore wrote to today may count as recent.
         must = {n for n in may if not self.live[n].fresh}
-        a = self.world.wtt("clean", "--yes")
+        a = self.world.phorest("clean", "--yes")
         gone = {t["branch"]: t for t in a["removed"]}
         true(must <= set(gone) <= may, f"clean removes at least {must} and at most {may}", set(gone))
         for name, t in gone.items():
@@ -116,14 +116,14 @@ class Model:
         i = self.rng.choice(list(self.trash))
         w = self.trash[i]
         if w.name in self.live:
-            self.world.wtt("restore", i, code=1)
+            self.world.phorest("restore", i, code=1)
         else:
-            self.world.wtt("restore", i)
+            self.world.phorest("restore", i)
             self.live[w.name] = self.trash.pop(i)
             w.fresh = True
 
     def purge(self, w):
-        a = self.world.wtt("trash", "--purge", "--days", "0")
+        a = self.world.phorest("trash", "--purge", "--days", "0")
         same({t["id"] for t in a["purged"]}, set(self.trash), "what the purge names")
         dead = [id(w) for w in self.trash.values()]
         self.commits = {c: w for c, w in self.commits.items() if id(w) not in dead}
@@ -159,7 +159,7 @@ class Model:
             if w.name in self.live:
                 self.r.git("worktree", "remove", "-f", "-f", self.live[w.name].path)
                 self.r.git("branch", "-q", "-D", w.name)
-            self.world.wtt("restore", i)
+            self.world.phorest("restore", i)
             same(self.r.state(w.path), w.state, f"{w.name}, restored at the end")
             self.live[w.name] = w
 

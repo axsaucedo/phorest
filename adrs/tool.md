@@ -2,7 +2,7 @@
 
 Scope: `src/main.rs`, `src/git.rs`, `src/facts.rs`, `src/mainline.rs`, `src/screen.rs`, `src/look.rs`, `Cargo.toml`
 
-`wtt` is one Rust program of about 5,000 lines. It reads everything from git at each start and keeps nothing between two runs. It runs on macOS; Linux is not tried.
+`phorest` is one Rust program of about 5,000 lines. It reads everything from git at each start and keeps nothing between two runs. It runs on macOS; Linux is not tried.
 
 ## It runs the installed programs and links no git library
 
@@ -12,11 +12,11 @@ Why: the tool and the reference of its checks are the same git, so they cannot d
 
 ## It never pushes, and never edits settings or shell files
 
-No command pushes. `wtt shell` prints a zsh function that the user puts into their own `.zshrc` with `eval "$(wtt shell)"`, so that `wtt go` and Enter on the screen can change the folder.
+No command pushes. `phorest shell` prints a zsh function that the user puts into their own `.zshrc` with `eval "$(phorest shell)"`, so that `phorest go` and Enter on the screen can change the folder.
 
 ## Where it looks
 
-`WTT_ROOT` holds folders separated by colons, `~/Programming` if it is not set. The tool walks them, stops at a folder that holds a `.git` folder, and skips links and known caches. The repository of the current folder is added. `WTT_JOBS` limits the parallel git calls.
+`PHOREST_ROOT` holds folders separated by colons, `~/Programming` if it is not set. The tool walks them, stops at a folder that holds a `.git` folder, and skips links and known caches. The repository of the current folder is added. `PHOREST_JOBS` limits the parallel git calls.
 
 ## Which branch is main
 
@@ -34,13 +34,13 @@ Why: a miss costs a removal by name, a false yes could cost work. So the rule mi
 
 ## Every command takes --json and has three exit codes
 
-Exit 0 is done, 1 is refused or failed, 2 is wrong usage. With `--json` exactly one JSON document goes to stdout, and a failure is `{"error": TEXT}` with the blockers or matches. A value that could not be found out is `null`, never 0 or empty. `wtt --help` lists the commands, and `src/main.rs` holds the types that are written.
+Exit 0 is done, 1 is refused or failed, 2 is wrong usage. With `--json` exactly one JSON document goes to stdout, and a failure is `{"error": TEXT}` with the blockers or matches. A value that could not be found out is `null`, never 0 or empty. `phorest --help` lists the commands, and `src/main.rs` holds the types that are written.
 
 A worktree is named by its folder name, branch, `REPO/NAME` or path, exact. If several match, the command refuses and lists them. From inside a repository `remove --force` refuses a name or a branch that only another repository has, and says the `REPO/NAME` that takes it. Only `go` takes a part of a name.
 
 ## New worktrees live in .github/worktrees
 
-`wtt new NAME` brings main up to date and makes the branch NAME from it in `.github/worktrees/NAME` of the main checkout. It adds that folder to `.git/info/exclude` if nothing ignores it, and refuses if the branch exists here or on `origin`.
+`phorest new NAME` brings main up to date and makes the branch NAME from it in `.github/worktrees/NAME` of the main checkout. It adds that folder to `.git/info/exclude` if nothing ignores it, and refuses if the branch exists here or on `origin`.
 
 ## A landing is a merge commit made before anything is touched
 

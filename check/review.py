@@ -5,7 +5,7 @@ import subprocess
 
 import lib
 from effects import age, attack, calm, files, in_trash, note, run_git_fails
-from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, wtt
+from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, phorest
 
 
 @check("live", "commits in a submodule that git submodule deinit took down are named before the worktree goes")
@@ -125,7 +125,7 @@ def copied_repository():
     t = answer(p, "remove", "w", "--force")["removed"]
     subprocess.run(["/bin/cp", "-R", r, p / "copy"], check=True)
     before = files(r)
-    wtt(p / "copy", "restore", t["id"])
+    phorest(p / "copy", "restore", t["id"])
     after = files(r)
     same(sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k)), [], "changed in the original")
 
@@ -153,7 +153,7 @@ def branch_held():
     c = commit(worktree(r, "w"), "mine")
     t = answer(p, "remove", "w", "--force")["removed"]
     git(r, "worktree", "add", "-q", "-b", "w", p / "agent", c)
-    wtt(p, "restore", t["id"])
+    phorest(p, "restore", t["id"])
     same(git(r, "worktree", "list", "--porcelain").count("branch refs/heads/w"), 1, "worktrees on the branch")
 
 
@@ -166,7 +166,7 @@ def branch_in_other_case():
     w = worktree(r, "two", "-b", "Feat/x")
     c = commit(w, "of the agent")
     git(r, "pack-refs", "--all")
-    wtt(p, "restore", t["id"])
+    phorest(p, "restore", t["id"])
     same(git(w, "rev-parse", "HEAD"), c)
 
 
@@ -177,7 +177,7 @@ def repository_inside():
     w = worktree(r, "w", at=p / "w")
     outside = worktree(repo(w / "clone"), "outside", at=p / "outside")
     commit(outside, "mine")
-    wtt(p, "remove", w, "--force")
+    phorest(p, "remove", w, "--force")
     same(run_git_fails(outside, "status"), False, "git status fails outside")
 
 

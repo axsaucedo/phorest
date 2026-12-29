@@ -4,7 +4,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 TMP = HERE / "tmp" / f"holdout-{os.getpid()}"
-WTT = os.path.abspath(os.environ.get("WTT") or HERE / "target/release/wtt")
+PHOREST = os.path.abspath(os.environ.get("PHOREST") or HERE / "target/release/phorest")
 NOW = int(time.time())
 DAY = 86400
 # Old enough not to be 'recent', young enough that a gc keeps the reflog.
@@ -87,7 +87,7 @@ class World:
     def env(self, **more):
         ceiling = ":".join(str(p) for p in (self.root, self.dir, TMP, TMP.parent))
         return {"PATH": self.path, "HOME": str(self.home), "LC_ALL": "en_US.UTF-8", "GIT_CONFIG_GLOBAL": str(self.config),
-                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": ceiling, "WTT_ROOT": str(self.root), "WTT_JOBS": "2",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": ceiling, "PHOREST_ROOT": str(self.root), "PHOREST_JOBS": "2",
                 "GIT_AUTHOR_NAME": "Holdout", "GIT_AUTHOR_EMAIL": "holdout@example.invalid",
                 "GIT_COMMITTER_NAME": "Holdout", "GIT_COMMITTER_EMAIL": "holdout@example.invalid", **self.extra, **more}
 
@@ -103,10 +103,10 @@ class World:
             raise Wrong(f"no answer in {LIMIT} s from {argv}, suspect the load of the machine first")
         return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
-    def wtt(self, *args, code=0, cwd=None):
-        """Runs wtt with --json. The exit code must be right and stdout exactly one document."""
-        got, out, err = self.run([WTT, *args, "--json"], cwd)
-        what = "wtt " + " ".join(str(a) for a in args)
+    def phorest(self, *args, code=0, cwd=None):
+        """Runs phorest with --json. The exit code must be right and stdout exactly one document."""
+        got, out, err = self.run([PHOREST, *args, "--json"], cwd)
+        what = "phorest " + " ".join(str(a) for a in args)
         true(got == code, f"{what}: exit {code} expected, {got} seen", out + err)
         try:
             doc = json.loads(out, object_hook=Doc)

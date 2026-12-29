@@ -8,7 +8,7 @@ import lost
 from lib import check, nfc, put, same, true
 
 def listed(world, *flags, **more):
-    return {nfc(w["path"]): w for w in world.wtt("list", *flags, **more)["worktrees"]}
+    return {nfc(w["path"]): w for w in world.phorest("list", *flags, **more)["worktrees"]}
 
 def commits(r, *refs):
     return set(r.git("log", "--format=%H", *refs).split())
@@ -65,8 +65,8 @@ def every_worktree_of_every_repository(world):
     same((every[nfc(b.path)]["name"], every[nfc(b.path)]["main_checkout"]), ("b", True), "a main checkout")
     same(set(listed(world, "--repo", b.path)), {nfc(p) for p in list(b.registered())[1:]}, "one repository")
     same(set(listed(world, cwd=far.path)), want | {nfc(inside)}, "the repository of the current folder is added")
-    world.extra = {"WTT_ROOT": f"{a.path}:{far.path}"}
-    same(set(listed(world)), {nfc(p) for r in (a, far) for p in list(r.registered())[1:]}, "two folders in WTT_ROOT")
+    world.extra = {"PHOREST_ROOT": f"{a.path}:{far.path}"}
+    same(set(listed(world)), {nfc(p) for r in (a, far) for p in list(r.registered())[1:]}, "two folders in PHOREST_ROOT")
 
 @check("list", "rule")
 def a_lost_folder_does_not_break_the_list(world):
@@ -97,7 +97,7 @@ def writes_nothing(world, *commands):
     look = lambda: {k: v[:2] for k, v in lib.files(r.path).items()}
     before = look()
     for command in commands:
-        world.wtt(*command)
+        world.phorest(*command)
     same(look(), before, "every file of the repository, its git folder too")
 
 @check("list", "live")
@@ -298,26 +298,26 @@ def shop_and_bank(world):
 @check("go", "rule", *PARTS)
 def go_finds_the_one_with(world, part):
     want = nfc(shop_and_bank(world)[PARTS[part]])
-    code, out, _ = world.run([lib.WTT, "go", part])
+    code, out, _ = world.run([lib.PHOREST, "go", part])
     same((code, nfc(out)), (0, want + "\n"), "the path and nothing else")
-    same(nfc(world.wtt("go", part)["path"]), want, "the same with --json")
+    same(nfc(world.phorest("go", part)["path"]), want, "the same with --json")
 
 @check("go", "rule")
 def go_does_not_guess(world):
     paths = shop_and_bank(world)
-    many = world.wtt("go", "shop/", code=1)
+    many = world.phorest("go", "shop/", code=1)
     same({nfc(p) for p in many["matches"]}, {nfc(paths[n]) for n in ("fix", "fix-two", "Search")}, "all that match")
-    same(world.wtt("go", "nothing-like-it", code=1)["matches"], [], "no match")
-    code, out, _ = world.run([lib.WTT, "go", "shop/"])
+    same(world.phorest("go", "nothing-like-it", code=1)["matches"], [], "no match")
+    code, out, _ = world.run([lib.PHOREST, "go", "shop/"])
     same((code, out), (1, ""), "without --json a failure prints nothing on stdout, or a shell would enter it")
 
 @check("shell", "rule")
 def the_shell_function_changes_the_folder(world):
     r, w = lost.one(world)
-    script = f'eval "$({lib.WTT} shell)"; wtt go w; print -r -- "at $PWD"; wtt go nothing-like-it; print -r -- "at $PWD"'
-    world.path = f"{os.path.dirname(lib.WTT)}:{lib.PATH}"
+    script = f'eval "$({lib.PHOREST} shell)"; phorest go w; print -r -- "at $PWD"; phorest go nothing-like-it; print -r -- "at $PWD"'
+    world.path = f"{os.path.dirname(lib.PHOREST)}:{lib.PATH}"
     _, out, err = world.run(["/bin/zsh", "-f", "-c", script])
-    same([line for line in out.splitlines() if line.startswith("at ")], [f"at {w}"] * 2, f"the folder after wtt go {err}")
+    same([line for line in out.splitlines() if line.startswith("at ")], [f"at {w}"] * 2, f"the folder after phorest go {err}")
 
 @check("diff", "live")
 def diff_is_what_git_says(world):
@@ -336,7 +336,7 @@ def diff_is_what_git_says(world):
     lost.untracked_odd_name(r, w)
     lost.ignored(r, w)
     before = r.everything()
-    a = world.wtt("diff", "w")
+    a = world.phorest("diff", "w")
     same(r.everything(), before, "a diff changes nothing")
     same(a["base"], start, "the base is where the branch left main")
     log = dict(line.split(" ", 1) for line in r.git("log", "--format=%H %s", "main..w").splitlines())
@@ -360,10 +360,10 @@ def the_patch_makes_the_same_files(world):
     r.git("mv", "dir/c.txt", "moved.txt", cwd=w)
     lost.add_text(w / "b.txt")
     lost.untracked_folder(r, w)
-    code, out, err = world.run([lib.WTT, "diff", "w", "--patch"])
+    code, out, err = world.run([lib.PHOREST, "diff", "w", "--patch"])
     same(code, 0, f"exit code {err}")
     look = lambda path: {k: v[:2] for k, v in lib.files(path).items() if k != ".git" and v[1] != "folder"}
-    for name, patch in {"text": out, "json": world.wtt("diff", "w", "--patch")["patch"]}.items():
+    for name, patch in {"text": out, "json": world.phorest("diff", "w", "--patch")["patch"]}.items():
         other = r.wt(name)
         r.git("apply", put(world.dir / name, patch), cwd=other)
         same(look(other), look(w), f"the files after git apply, {name}")
@@ -373,19 +373,19 @@ COMMANDS = {"go": ["go", "nobody"], "diff": ["diff", "nobody"], "remove": ["remo
 @check("json", "rule", *COMMANDS)
 def failure_is_one_document(world, command):
     lost.one(world)
-    world.wtt(*COMMANDS[command], code=1)
+    world.phorest(*COMMANDS[command], code=1)
 
 @check("json", "rule", "wrong-word", "list --wrong", "remove", "go", "new", "land", "diff", "restore", "trash --purge --days soon", "trash --days 3", "clean w")
 def wrong_usage_is_exit_2(world, line):
     r, _ = lost.one(world)
     before = r.everything()
-    world.wtt(*line.split(), code=2)
-    same(world.run([lib.WTT, *line.split()])[0], 2, "without --json the exit code is the same")
+    world.phorest(*line.split(), code=2)
+    same(world.run([lib.PHOREST, *line.split()])[0], 2, "without --json the exit code is the same")
     same(r.everything(), before, "wrong usage changes nothing")
 
 @check("json", "rule")
 def nothing_to_show_is_still_a_document(world):
-    same(world.wtt("list"), {"worktrees": []}, "list without a repository")
-    same(world.wtt("trash"), {"trash": [], "purged": []}, "trash without a repository")
-    same(world.wtt("clean"), {"finished": [], "kept": [], "removed": [], "purged": []}, "clean without a repository")
-    same(world.wtt("update"), {"repos": []}, "update without a repository")
+    same(world.phorest("list"), {"worktrees": []}, "list without a repository")
+    same(world.phorest("trash"), {"trash": [], "purged": []}, "trash without a repository")
+    same(world.phorest("clean"), {"finished": [], "kept": [], "removed": [], "purged": []}, "clean without a repository")
+    same(world.phorest("update"), {"repos": []}, "update without a repository")

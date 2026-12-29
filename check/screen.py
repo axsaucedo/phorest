@@ -29,7 +29,7 @@ FRAME_END = b"\x1b[?2026l"
 
 
 class Terminal:
-    """A terminal with a program in it, wtt if no other is named."""
+    """A terminal with a program in it, phorest if no other is named."""
 
     def __init__(self, p, *cmd, size=(100, 30), cwd=None, env=None):
         self.screen = pyte.Screen(*size)
@@ -42,8 +42,8 @@ class Terminal:
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        env = {**lib.ENV, "WTT_ROOT": str(p), "TERM": "xterm-256color", **(env or {})}
-        self.p = subprocess.Popen(cmd or [lib.WTT], cwd=cwd or p, env=env, stdin=self.side, stdout=self.side, stderr=self.side, preexec_fn=own)
+        env = {**lib.ENV, "PHOREST_ROOT": str(p), "TERM": "xterm-256color", **(env or {})}
+        self.p = subprocess.Popen(cmd or [lib.PHOREST], cwd=cwd or p, env=env, stdin=self.side, stdout=self.side, stderr=self.side, preexec_fn=own)
 
     def __enter__(self):
         return self
@@ -136,20 +136,20 @@ class Terminal:
         return self.p.returncode
 
 
-# A shell runs wtt, as at any prompt, and stty says what the terminal is like before and after.
+# A shell runs phorest, as at any prompt, and stty says what the terminal is like before and after.
 SHELL = 'stty -g > "$1/before"; "$0" > "$1/out"; echo $? > "$1/code"; stty -g > "$1/after"'
 
 
 class Prompt(Terminal):
-    """wtt started by a shell that sends what it prints into a file."""
+    """phorest started by a shell that sends what it prints into a file."""
 
-    def __init__(self, p, program=lib.WTT, **kw):
+    def __init__(self, p, program=lib.PHOREST, **kw):
         self.notes = p.parent / f"{p.name}-notes"
         self.notes.mkdir(exist_ok=True)
         super().__init__(p, "/bin/sh", "-c", SHELL, program, self.notes, **kw)
 
     def left(self):
-        """The exit code of wtt and what it printed, after a look at the terminal it leaves."""
+        """The exit code of phorest and what it printed, after a look at the terminal it leaves."""
         self.end()
         before, after, code, out = ((self.notes / n).read_text() for n in ("before", "after", "code", "out"))
         # macOS sets PENDIN by itself when a terminal goes back to whole lines, until somebody reads one.
@@ -225,9 +225,9 @@ def screen_event():
 def screen_shell():
     p = place("screen_shell")
     w = worktree(repo(p / "r"), "with space", "-b", "ws")
-    env = {"PATH": f"{lib.WTT.parent}:{lib.ENV['PATH']}"}
+    env = {"PATH": f"{lib.PHOREST.parent}:{lib.ENV['PATH']}"}
     for keys, want in {ENTER: f"[0] {w}", "q": f"[0] {p}", "\x03": f"[130] {p}"}.items():
-        script = 'eval "$(command wtt shell)"\nwtt\nprint -r -- "[$?] $PWD"'
+        script = 'eval "$(command phorest shell)"\nphorest\nprint -r -- "[$?] $PWD"'
         with Terminal(p, "/bin/zsh", "-f", "-c", script, size=(250, 20), env=env) as t:
             t.until("with space")
             t.press(keys)
@@ -281,8 +281,8 @@ def screen_leaves():
     worktree(repo(p / "r"), "w")
     signals = {signal.SIGTERM: 143, signal.SIGINT: 130, signal.SIGHUP: 129}
     for how, code in {"q": 0, ESCAPE: 0, "\x03": 130, **signals, "panic": 101}.items():
-        copy = p / "bin/wtt"
-        copy.parent.mkdir(exist_ok=True), shutil.copy(lib.WTT, copy)
+        copy = p / "bin/phorest"
+        copy.parent.mkdir(exist_ok=True), shutil.copy(lib.PHOREST, copy)
         with Prompt(p, copy) as t:
             t.until(lambda: "w" in t.selected())
             if how == "panic":
@@ -291,8 +291,8 @@ def screen_leaves():
                 t.until(lambda: "reading" not in t.text())
                 copy.unlink(), executable(copy, '#!/bin/sh\necho \'{"base": "", "commits": [{"commit": "short", "subject": ""}], "files": []}\'\n'), t.press("d")
             else:
-                wtt = int(subprocess.check_output(["/usr/bin/pgrep", "-P", str(t.p.pid)]))
-                os.kill(wtt, how) if how in signals else t.press(how)
+                phorest = int(subprocess.check_output(["/usr/bin/pgrep", "-P", str(t.p.pid)]))
+                os.kill(phorest, how) if how in signals else t.press(how)
             same(t.left(), (code, ""), repr(how))
         if how == "panic":
             assert b"panicked" in t.raw
@@ -302,7 +302,7 @@ def screen_leaves():
 def screen_script():
     p = place("screen_script")
     worktree(repo(p / "r"), "w")
-    r = lib.wtt(p)
+    r = lib.phorest(p)
     same((r.returncode, r.stdout), (2, b""))
     assert b"usage" in r.stderr
 
@@ -905,7 +905,7 @@ def screen_sizes():
         return len(rows) == lines and ends <= {("╭", "╮"), ("│", "│"), ("│", "┃"), ("├", "┤"), ("╰", "╯")} and rows[-1][0][0] == "╰"
 
     with Terminal(p, size=(40, 10)) as t:
-        t.until(lambda: "wtt" in t.text() and "reading" not in t.text())
+        t.until(lambda: "phorest" in t.text() and "reading" not in t.text())
         for columns, lines in ((40, 10), (200, 50), (80, 24), (23, 6), (120, 35), (40, 10)):
             t.resize(columns, lines)
             t.until(lambda: straight(columns, lines))

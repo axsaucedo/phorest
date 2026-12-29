@@ -2,7 +2,7 @@
 
 Scope: `check/`, `holdout/`, `FORBIDDEN.md`, `Makefile`
 
-The checks are Python programs that drive the built `wtt` from outside and share no code with `src/`. They use the standard library, plus `pyte` to read the screen.
+The checks are Python programs that drive the built `phorest` from outside and share no code with `src/`. They use the standard library, plus `pyte` to read the screen.
 
 ## Two sets, written apart
 
@@ -22,7 +22,7 @@ Every check works on throwaway repositories under `tmp/` of the clone, with its 
 
 ## Facts are asked in another way, effects are compared with a twin
 
-A fact is compared with git asked differently than the tool asks it. An effect runs on twins: `wtt` in one repository, plain git in the other, then refs, trees, index and files are compared.
+A fact is compared with git asked differently than the tool asks it. An effect runs on twins: `phorest` in one repository, plain git in the other, then refs, trees, index and files are compared.
 
 ## Nothing lost is a generated check
 
@@ -30,7 +30,7 @@ A fact is compared with git asked differently than the tool asks it. An effect r
 
 ## The screen is checked on a real pseudo terminal
 
-`check/screen.py` types into a pseudo terminal and reads the cells from `pyte`, exact colours included. The checks for Ctrl-C in `check/mainline.py` type it into such a terminal too, since a signal to `wtt` alone does not reach git as a terminal does. These checks are timed, so a failure of `screen_motion` by a few milliseconds under load is run again alone before it counts.
+`check/screen.py` types into a pseudo terminal and reads the cells from `pyte`, exact colours included. The checks for Ctrl-C in `check/mainline.py` type it into such a terminal too, since a signal to `phorest` alone does not reach git as a terminal does. These checks are timed, so a failure of `screen_motion` by a few milliseconds under load is run again alone before it counts.
 
 ## Checks are never weakened
 

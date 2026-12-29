@@ -45,7 +45,7 @@ def cells(text):
     return {p: c for p, c in shown.items() if c[0] != " " or c[1]}
 
 class Screen:
-    """wtt with a terminal of its own. stdout is a pipe, as in a shell function that reads the path."""
+    """phorest with a terminal of its own. stdout is a pipe, as in a shell function that reads the path."""
 
     def __init__(self, world, *args, whole=False, size=(40, 160), **variables):
         self.master, self.side = pty.openpty()
@@ -58,7 +58,7 @@ class Screen:
         # A shell starts it, as in real life. The terminal is gone once its first program ends, so the shell notes the settings.
         self.notes = world.dir / "before", world.dir / "after"
         script = 'stty -g > "$1"; after=$2; shift 2; "$@"; code=$?; stty -g > "$after"; exit $code'
-        self.p = subprocess.Popen(["/bin/sh", "-c", script, "sh", *self.notes, lib.WTT, *args], cwd=world.root, env=world.env(TERM="xterm-256color", **variables), stdin=side,
+        self.p = subprocess.Popen(["/bin/sh", "-c", script, "sh", *self.notes, lib.PHOREST, *args], cwd=world.root, env=world.env(TERM="xterm-256color", **variables), stdin=side,
                                   stderr=side, stdout=side if whole else subprocess.PIPE, start_new_session=True, preexec_fn=own_terminal)
         world.procs.append(self.p)
 
@@ -517,7 +517,7 @@ def neon_only_in_a_ph_pane(world, what):
     r.merged("alpha")
     r.wt("beta", own=True)
     if what == "trash":
-        world.wtt("remove", "beta", "--force")
+        world.phorest("remove", "beta", "--force")
     inside, outside = colours(drawn(world, DRAWN[what], PH_PANE="1")), colours(drawn(world, DRAWN[what]))
     true(GLOW in inside, "in a ph pane something glows", inside)
     same({c for c in inside if near(c)} - {GLOW, GROUND}, set(), "colours close to the neon ones")
@@ -529,10 +529,10 @@ def plain_means_plain(world, what):
     r = world.repo()
     r.merged("alpha")
     if what == "trash":
-        world.wtt("remove", r.wt("beta"))
+        world.phorest("remove", r.wt("beta"))
     world.extra = {"PH_PANE": "1", "TERM": "xterm-256color"}
     for flags in ([], ["--json"]):
-        code, out, err = world.run([lib.WTT, *DRAWN[what], *flags])
+        code, out, err = world.run([lib.PHOREST, *DRAWN[what], *flags])
         same((code, "\x1b" in out + err), (0, False), f"piped {flags}: exit code, and an escape byte in {out + err}")
     true("\x1b" not in drawn(world, DRAWN[what], NO_COLOR="1"), "NO_COLOR=1 on a terminal gives no escape byte")
     true("\x1b" not in drawn(world, [*DRAWN[what], "--json"]), "--json on a terminal gives no escape byte")

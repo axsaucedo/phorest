@@ -7,7 +7,7 @@ from lib import DAY, NOW, World, check, files, nfc, put, same, true
 
 @check("remove", "rule")
 def a_real_program_then_a_real_kill(world):
-    """The ordinary bad day, before any made up case: a program sits in the folder, and later wtt itself is killed."""
+    """The ordinary bad day, before any made up case: a program sits in the folder, and later phorest itself is killed."""
     r = world.repo()
     w = r.merged("w")
     put(w / "data/run.log", "a week\n")
@@ -16,15 +16,15 @@ def a_real_program_then_a_real_kill(world):
     true(tail.stdout.readline() == b"a week\n", "fixture: tail runs")
     before = r.everything()
     for command in (["remove", "w"], ["remove", "w", "--force"]):
-        true("busy" in kinds(world.wtt(*command, code=1)["blockers"]), f"{command} is refused as busy")
-    same(world.wtt("clean", "--yes")["removed"], [], "clean leaves it alone")
+        true("busy" in kinds(world.phorest(*command, code=1)["blockers"]), f"{command} is refused as busy")
+    same(world.phorest("clean", "--yes")["removed"], [], "clean leaves it alone")
     same(r.everything(), before, "nothing changed while the program runs")
     tail.kill()
     tail.wait()
     attempt(world, 0.3, "remove", "w", "--force")
     if r.everything() != before:
-        ids = trash_ids(world) or [world.wtt("remove", w, "--force")["removed"]["id"]]
-        world.wtt("restore", ids[0])
+        ids = trash_ids(world) or [world.phorest("remove", w, "--force")["removed"]["id"]]
+        world.phorest("restore", ids[0])
     same(r.everything(), before, "all is there after a kill and a restore")
     comes_back(world, r, remove(world, r, w, "--force")["removed"], before)
 
@@ -281,12 +281,12 @@ def named(blockers, wanted, allowed, names):
 
 def refused(world, r, target, wanted, allowed=set(), names=(), flags=()):
     before = r.everything()
-    a = world.wtt("remove", target, *flags, code=1)
+    a = world.phorest("remove", target, *flags, code=1)
     named(a["blockers"], wanted, allowed, names)
     same(r.everything(), before, "a refusal changes nothing")
 
 def trash_ids(world):
-    return [t["id"] for t in world.wtt("trash")["trash"]]
+    return [t["id"] for t in world.phorest("trash")["trash"]]
 
 def is_gone(world, r, path, t):
     """The worktree left its place, its branch is deleted, and it is in the trash."""
@@ -295,12 +295,12 @@ def is_gone(world, r, path, t):
     true(t["id"] in trash_ids(world), "the removed worktree is in the trash")
 
 def remove(world, r, path, *flags, target=None):
-    a = world.wtt("remove", target or path, *flags)
+    a = world.phorest("remove", target or path, *flags)
     is_gone(world, r, path, a["removed"])
     return a
 
 def comes_back(world, r, t, before):
-    a = world.wtt("restore", t["id"])
+    a = world.phorest("restore", t["id"])
     same(nfc(a["path"]), nfc(t["path"]), "the path of the restored worktree")
     same(a["branch"], t["branch"], "the branch of the restored worktree")
     same(r.everything(), before, "the repository after a restore is as it was before the removal")
@@ -328,7 +328,7 @@ def blocked(world, name):
 def callers_own_shell_blocks(world):
     r, w = one(world)
     before = r.everything()
-    code, out, _ = world.run(["/bin/sh", "-c", f"'{lib.WTT}' remove w --force --json; exit $?"], cwd=w)
+    code, out, _ = world.run(["/bin/sh", "-c", f"'{lib.PHOREST}' remove w --force --json; exit $?"], cwd=w)
     true(code == 1 and '"busy"' in out, "a removal from a shell inside the worktree is refused as busy", out)
     same(r.everything(), before, "a refusal changes nothing")
 
@@ -403,12 +403,12 @@ def form_of_use(world, form):
     wrong = "inside" in form or "case" in form and not (form.startswith("path") and (link / "W").exists())
     before = r.everything()
     args = [a.format(w=w, link=link) for a in FORMS[form].split()]
-    code, out, err = world.run([lib.WTT, "--json", *(a for a in args if a != "--json")], cwd=r.path)
+    code, out, err = world.run([lib.PHOREST, "--json", *(a for a in args if a != "--json")], cwd=r.path)
     same(code, 1 if wrong else 0, f"the exit code of {form}: {out}{err}")
     true(link.is_symlink() and (w.parent / "w-link").is_symlink(), "the links stay")
     if code:
         return same(r.everything(), before, "a refused form changes nothing")
-    t, = world.wtt("trash")["trash"]
+    t, = world.phorest("trash")["trash"]
     is_gone(world, r, w, t)
     comes_back(world, r, t, before)
 
@@ -418,9 +418,9 @@ def remove_and_restore_from(world, place):
     other = r.wt("other")
     cwd = {"subfolder of main": r.path / "dir", "another worktree": other / "dir", "outside": world.home}[place]
     before = r.everything()
-    t = world.wtt("remove", "w", cwd=cwd)["removed"]
+    t = world.phorest("remove", "w", cwd=cwd)["removed"]
     is_gone(world, r, w, t)
-    world.wtt("restore", t["id"], cwd=cwd)
+    world.phorest("restore", t["id"], cwd=cwd)
     same(r.everything(), before, "the repository after both")
 
 @check("purge", "rule")
@@ -428,7 +428,7 @@ def wrong_days_delete_nothing(world):
     r = world.repo()
     i = aged(world, r, 100)[100]
     for line in ("--days 0", "--purge --days -1", "--purge --days 1.5", "--purge --days soon"):
-        world.wtt("trash", *line.split(), code=2)
+        world.phorest("trash", *line.split(), code=2)
         same(trash_ids(world), [i], f"{line} is wrong usage and deletes nothing")
 
 @check("remove", "rule")
@@ -437,8 +437,8 @@ def name_of_two_worktrees(world):
     for r in repos:
         r.wt("same")
     before = [r.everything() for r in repos]
-    world.wtt("remove", "same", "--force", code=1)
-    world.wtt("remove", "sam", "--force", code=1)
+    world.phorest("remove", "same", "--force", code=1)
+    world.phorest("remove", "sam", "--force", code=1)
     same([r.everything() for r in repos], before, "an unclear or partial name changes nothing")
 
 @check("remove", "rule")
@@ -481,7 +481,7 @@ def finished_mix(world):
 def clean_lists_and_changes_nothing(world):
     r, w = finished_mix(world)
     before = r.everything()
-    a = world.wtt("clean")
+    a = world.phorest("clean")
     same(sorted(x["name"] for x in a["finished"]), ["plain", "squashed"], "the finished ones that may go")
     seen = {x["name"]: kinds(x["blockers"]) for x in a["kept"]}
     same(seen, {"dirty": {"ignored"}, "recent": {"recent"}, "locked": {"locked"}, "busy": {"busy"}}, "the finished ones that stay")
@@ -492,12 +492,12 @@ def clean_lists_and_changes_nothing(world):
 def clean_removes_only_what_may_go(world):
     r, w = finished_mix(world)
     before = {n: r.state(p) for n, p in w.items()}
-    gone = {t["branch"]: t for t in world.wtt("clean", "--yes")["removed"]}
+    gone = {t["branch"]: t for t in world.phorest("clean", "--yes")["removed"]}
     same(sorted(gone), ["plain", "squashed"], "what was removed")
     for name, path in w.items():
         if name in gone:
             is_gone(world, r, path, gone[name])
-            world.wtt("restore", gone[name]["id"])
+            world.phorest("restore", gone[name]["id"])
         same(r.state(path), before[name], f"{name} after the clean-up, and a restore where it was removed")
 
 @check("trash", "rule")
@@ -508,9 +508,9 @@ def trash_tells_what_it_holds(world):
     r.git("checkout", "-q", "--detach", cwd=d)
     heads = {p: r.git("rev-parse", "HEAD", cwd=p) for p in (w, d)}
     for p in (w, d):
-        a = world.wtt("remove", p, "--force")
+        a = world.phorest("remove", p, "--force")
         same(a["removed"]["size"], None, "size is null outside of trash")
-    listed = {nfc(t["path"]): t for t in world.wtt("trash")["trash"]}
+    listed = {nfc(t["path"]): t for t in world.phorest("trash")["trash"]}
     same(set(listed), {nfc(w), nfc(d)}, "the paths in the trash")
     for p, branch in ((w, "w"), (d, None)):
         t = listed[nfc(p)]
@@ -518,7 +518,7 @@ def trash_tells_what_it_holds(world):
         folder = r.path / ".git/worktree-trash" / str(t["id"])
         true(folder.is_dir(), "the folder lies in worktree-trash/ID of the git folder", os.listdir(r.path / ".git"))
         true(abs(t["size"] - lib.du(folder)) <= 1024, f"the size is what du counts, {lib.du(folder)}", t["size"])
-    seen = [x["path"] for x in world.wtt("list", "--all")["worktrees"]]
+    seen = [x["path"] for x in world.phorest("list", "--all")["worktrees"]]
     same([nfc(p) for p in seen], [nfc(r.path)], "the list does not show the trash")
     same(r.git("status", "--porcelain"), "", "the trash does not show in the status of main")
 
@@ -547,7 +547,7 @@ def restore_after_an_attack(world, attack):
     if attack not in ATTACKS:
         r.wt("w", own=True)
         now = r.everything()
-        world.wtt("restore", t["id"], code=1)
+        world.phorest("restore", t["id"], code=1)
         same(r.everything(), now, "a refused restore changes nothing")
         r.git("worktree", "remove", "--force", w)
         r.git("branch", "-q", "-D", "w")
@@ -572,7 +572,7 @@ def restore_refuses_when_taken_by(world, what):
     t = remove(world, r, w, "--force")["removed"]
     TAKEN[what](r, w)
     now, place = r.everything(), files(w.parent)
-    world.wtt("restore", t["id"], code=1)
+    world.phorest("restore", t["id"], code=1)
     same(r.everything(), now, "a refused restore changes nothing")
     same(files(w.parent), place, "what is at the place stays")
     if what == "the_branch":
@@ -581,7 +581,7 @@ def restore_refuses_when_taken_by(world, what):
         w.unlink()
     else:
         shutil.rmtree(w)
-    world.wtt("restore", t["id"])
+    world.phorest("restore", t["id"])
     same(r.state(w), before, "the worktree, once the place is free")
 
 @check("restore", "rule")
@@ -590,7 +590,7 @@ def restore_when_the_branch_is_back_at_the_same_commit(world):
     before = r.everything()
     t = remove(world, r, w)["removed"]
     r.git("branch", "w", t["head"])
-    world.wtt("restore", t["id"])
+    world.phorest("restore", t["id"])
     after = r.everything()
     # Whose reflog a branch made by hand keeps is not said.
     for d in (before, after):
@@ -607,15 +607,15 @@ def a_finished_one_is_finished_again(world, how):
     for _ in range(2):
         t = remove(world, r, w)["removed"]
         comes_back(world, r, t, before)
-        same([(x["state"], x["finished"]) for x in world.wtt("list")["worktrees"]], [(how, True)], "the state after a restore")
+        same([(x["state"], x["finished"]) for x in world.phorest("list")["worktrees"]], [(how, True)], "the state after a restore")
 
 @check("restore", "live")
 def a_rebase_goes_on_after_a_restore(world):
     r, w = one(world)
     rebase_stopped(r, w)
     tree = r.git("rev-parse", "refs/heads/w^{tree}")
-    t = world.wtt("remove", w, "--force")["removed"]
-    world.wtt("restore", t["id"])
+    t = world.phorest("remove", w, "--force")["removed"]
+    world.phorest("restore", t["id"])
     r.git("rebase", "--continue", cwd=w)
     r.git("rebase", "--continue", cwd=w)
     same(r.git("symbolic-ref", "HEAD", cwd=w), "refs/heads/w", "git ends the rebase on its branch")
@@ -637,7 +637,7 @@ def older(text, t, days):
 
 def aged(world, r, *ages):
     """Trash of these ages in days. All are removed before the first is aged, since every removal purges."""
-    made = {days: world.wtt("remove", r.wt(f"d{days}"))["removed"] for days in ages}
+    made = {days: world.phorest("remove", r.wt(f"d{days}"))["removed"] for days in ages}
     for days, t in made.items():
         f = reason_file(r, t)
         f.write_text(older(f.read_text(), t, days))
@@ -655,12 +655,12 @@ def purge_takes_only_old_trash(world, how):
     stray = put(r.path / ".git/worktree-trash/not-ours/x", "x\n")
     limit = {"--days 6": 6, "--days 0": 0}.get(how, 14)
     if how == "after remove":
-        a = world.wtt("remove", r.wt("one-more"))
+        a = world.phorest("remove", r.wt("one-more"))
     elif how == "after clean":
         r.merged("one-more")
-        a = world.wtt("clean", "--yes")
+        a = world.phorest("clean", "--yes")
     else:
-        a = world.wtt("trash", "--purge", *([] if how == "default" else how.split()))
+        a = world.phorest("trash", "--purge", *([] if how == "default" else how.split()))
         ids["far"] = far
     gone = {i for n, i in ids.items() if n == "far" or n > limit}
     same({t["id"] for t in a["purged"]}, gone, "what the purge names")
@@ -680,7 +680,7 @@ def purge_takes_a_sealed_folder(world):
     put(w / "data/sealed/x", "x\n")
     (w / "data/sealed").chmod(0o500)
     t = remove(world, r, w, "--force")["removed"]
-    same([x["id"] for x in world.wtt("trash", "--purge", "--days", "0")["purged"]], [t["id"]], "what the purge names")
+    same([x["id"] for x in world.phorest("trash", "--purge", "--days", "0")["purged"]], [t["id"]], "what the purge names")
     true(not (r.path / ".git/worktree-trash" / str(t["id"])).exists(), "the folder is deleted")
     same(list(r.registered()), [str(r.path)], "git's list after the purge")
 
@@ -689,7 +689,7 @@ def trash_without_purge_deletes_nothing(world):
     r = world.repo()
     i = aged(world, r, 100)[100]
     for _ in range(2):
-        a = world.wtt("trash")
+        a = world.phorest("trash")
         same(([t["id"] for t in a["trash"]], a["purged"]), ([i], []), "old trash is listed and stays")
 
 def cut_off(world):
@@ -699,7 +699,7 @@ def cut_off(world):
     put(w / ".env", "test value\n")
     t = remove(world, r, w, "--force")["removed"]
     text = older(reason_file(r, t).read_text(), t, 40)
-    world.wtt("restore", t["id"])
+    world.phorest("restore", t["id"])
     before = r.everything()
     put(r.path / ".git/worktrees/w/locked", text)
     return r, w, t, before
@@ -708,11 +708,11 @@ def cut_off(world):
 def purge_never_takes_a_cut_off_removal(world, how):
     r, w, t, _ = cut_off(world)
     now = r.state(w)
-    a = world.wtt("remove", r.wt("x")) if how == "after remove" else world.wtt("trash", "--purge", *how.split()[how == "default":])
+    a = world.phorest("remove", r.wt("x")) if how == "after remove" else world.phorest("trash", "--purge", *how.split()[how == "default":])
     same(a["purged"], [], "nothing is purged")
     same(r.state(w), now, "the live worktree stays")
     same(trash_ids(world), [] if how != "after remove" else [a["removed"]["id"]], "it is not trash")
-    true("w" in [x["name"] for x in world.wtt("list")["worktrees"]], "it is listed")
+    true("w" in [x["name"] for x in world.phorest("list")["worktrees"]], "it is listed")
 
 @check("remove", "rule")
 def a_cut_off_removal_is_removed_again(world):
@@ -720,7 +720,7 @@ def a_cut_off_removal_is_removed_again(world):
     refused(world, r, w, {"commits", "ignored"}, names=[".env"])
     a = remove(world, r, w, "--force")
     same(a["purged"], [], "the old time does not get it purged")
-    world.wtt("trash", "--purge")
+    world.phorest("trash", "--purge")
     comes_back(world, r, a["removed"], before)
 
 @check("restore", "rule", "removal, by its ID", "removal, by its name", "restore, by its name")
@@ -733,9 +733,9 @@ def a_cut_off_step_is_restored(world, what):
     comes_back(world, r, t if "ID" in what else {**t, "id": "w"}, before)
 
 def attempt(world, delay, *args):
-    """Runs wtt, kills it alone after a while, and waits for the git it may have started. Gives the time it took."""
+    """Runs phorest, kills it alone after a while, and waits for the git it may have started. Gives the time it took."""
     start = time.time()
-    p = subprocess.Popen([lib.WTT, *map(str, args), "--json"], cwd=world.root, env=world.env(), stdin=subprocess.DEVNULL,
+    p = subprocess.Popen([lib.PHOREST, *map(str, args), "--json"], cwd=world.root, env=world.env(), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         p.wait(delay)
@@ -763,14 +763,14 @@ def killed(world, what):
     only_in_the_index(r, w)
     r.git("checkout", "-q", "-B", "w", cwd=w)
     before = r.everything()
-    trashed = lambda: world.wtt("remove", w, "--force")["removed"]["id"]
+    trashed = lambda: world.phorest("remove", w, "--force")["removed"]["id"]
     step = lambda: ("remove", w, "--force") if what == "remove" else ("restore", trashed())
     again = lambda: ids[0] if ids else command[1] if what == "restore" else "w"
     usual = attempt(world, lib.LIMIT, *step())
     rng = random.Random(lib.OPTIONS.seed)
     for i in range(10):
-        for t in world.wtt("trash")["trash"]:
-            world.wtt("restore", t["id"])
+        for t in world.phorest("trash")["trash"]:
+            world.phorest("restore", t["id"])
         same(r.everything(), before, f"{what} {i}: the start")
         delay = usual * rng.uniform(0.02, 1.1)
         command = step()
@@ -787,5 +787,5 @@ def killed(world, what):
         # What a dead step left open, the same command run again must close.
         if ids or r.everything() != before:
             true(len(ids) < 2, f"{where}: one entry in the trash", ids)
-            world.wtt("restore", again())
+            world.phorest("restore", again())
         same(r.everything(), before, f"{where}: afterwards")

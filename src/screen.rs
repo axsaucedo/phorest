@@ -371,7 +371,7 @@ fn command(args: &[OsString]) -> Value {
         answer["notes"] = git::text(&out.stderr).lines().collect();
         Some(answer)
     };
-    run().unwrap_or_else(|| json!({ "error": "wtt itself did not answer" }))
+    run().unwrap_or_else(|| json!({ "error": "phorest itself did not answer" }))
 }
 
 /// A part of the answer as the command had it.
@@ -564,7 +564,8 @@ impl Screen {
             _ => Vec::new(),
         };
         let notes: Vec<String> = read_as(&answer["notes"]);
-        let notes = notes.iter().map(|n| n.trim_start_matches("wtt: ")).filter(|n| !self.unread.iter().any(|u| u == n));
+        let notes =
+            notes.iter().map(|n| n.trim_start_matches("phorest: ")).filter(|n| !self.unread.iter().any(|u| u == n));
         let notes: Vec<Part> = notes.map(|n| Part::Text(Ink::Text, plain(n))).collect();
         if !notes.is_empty() {
             let parts = [Part::Row(self.message.clone())].into_iter().chain(notes).collect();
@@ -626,7 +627,7 @@ impl Screen {
         self.panel = Some(Panel::new(kind, name, reading, keys(&[("esc", "closes")])));
     }
 
-    /// The rows that are shown, which are those that `wtt go` would find.
+    /// The rows that are shown, which are those that `phorest go` would find.
     fn shown(&self) -> Vec<usize> {
         let part = self.filter.to_lowercase();
         let holds = |r: &Row| {
@@ -859,7 +860,7 @@ impl Screen {
         if bytes > 0.0 {
             right.extend([(Ink::Glow, format!("  {}", human(bytes as u64))), (DIM, " on disk".into())]);
         }
-        let mut left = span(Ink::Title, " wtt ");
+        let mut left = span(Ink::Title, " phorest ");
         if self.typing || !self.filter.is_empty() {
             left.extend([(Ink::Glow, " / ".into()), (Ink::Text, plain(&self.filter)), (Ink::Text, " ".into())]);
         }

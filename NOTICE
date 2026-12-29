@@ -3,7 +3,7 @@ Copyright 2026 Alejandro Saucedo
 
 Licensed under the Apache License, Version 2.0. See LICENSE.
 
-The program is called wtt. No code was copied from another project. What comes from others:
+The program is called phorest. No code was copied from another project. What comes from others:
 
 - The program is built with the Rust crates crossterm, serde, serde_json and libc, and what they pull in. Cargo.lock names each with its version. They are not in this repository and keep their own licences. Each can be used under MIT or Apache-2.0, and unicode-ident, which is needed only to build, also carries the Unicode licence for its tables.
 - The checks read the screen with pyte (LGPL-3.0) and wcwidth (MIT), which `make setup` installs into ./.venv. They are not in this repository and not part of the program.

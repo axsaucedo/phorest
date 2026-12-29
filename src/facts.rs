@@ -1,4 +1,4 @@
-//! What wtt knows about a worktree.
+//! What phorest knows about a worktree.
 
 use crate::git::{self, CACHES, Main, Repo, Temp, Tree, git, line, merged_tree, read, text};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{env, fs, thread};
 
-/// One worktree as `wtt list --json` shows it. ADR-002 calls it W. What could not be found out is None.
+/// One worktree as `phorest list --json` shows it. ADR-002 calls it W. What could not be found out is None.
 #[derive(Serialize, Deserialize)]
 pub struct Facts {
     pub repo: String,
@@ -538,7 +538,7 @@ pub fn programs() -> Option<Programs> {
             _ => {}
         }
     }
-    // wtt and the git processes it has started stand in worktrees too, but they do not count.
+    // phorest and the git processes it has started stand in worktrees too, but they do not count.
     let parents: HashMap<u32, u32> = list.iter().map(|p| (p.pid, p.parent)).collect();
     let me = std::process::id();
     parents.get(&me)?;

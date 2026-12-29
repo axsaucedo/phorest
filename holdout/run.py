@@ -1,9 +1,9 @@
-"""Holdout checks for wtt, written from the intents and the ADRs by a worker who never sees src/.
+"""Holdout checks for phorest, written from the intents and the ADRs by a worker who never sees src/.
 
 python3 holdout/run.py [WORD]          WORD is a command: remove, clean, restore, list, land, generated, screen, ...
   --only TEXT                          only checks whose name holds TEXT
   --count N, --seed N                  sequences and seed of the generated checks
-The program is taken from the variable WTT, else target/release/wtt.
+The program is taken from the variable PHOREST, else target/release/phorest.
 """
 import argparse, collections, importlib, os, random, sys, time, traceback
 
@@ -24,8 +24,8 @@ def main():
     chosen = [c for c in lib.CHECKS if lib.OPTIONS.word in (None, c[0]) and lib.OPTIONS.only in c[2]]
     if not chosen:
         sys.exit("no check with that name, the commands are: " + " ".join(dict.fromkeys(c[0] for c in lib.CHECKS)))
-    if not os.access(lib.WTT, os.X_OK):
-        sys.exit(f"there is no program at {lib.WTT}, so all {len(chosen)} checks fail")
+    if not os.access(lib.PHOREST, os.X_OK):
+        sys.exit(f"there is no program at {lib.PHOREST}, so all {len(chosen)} checks fail")
     print(f"{len(chosen)} checks, seed {lib.OPTIONS.seed}", flush=True)
     sources, commands, failed = collections.Counter(), collections.defaultdict(lambda: [0, 0]), 0
     lib.TMP.mkdir(parents=True)

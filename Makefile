@@ -17,11 +17,11 @@ $(PYTHON):
 	uv venv --quiet .venv
 	uv pip install --quiet --python $(PYTHON) pyte==0.8.2 wcwidth==0.2.13
 
-build: ## build target/release/wtt
+build: ## build target/release/phorest
 	cargo build --release --locked -j 2
 
-run: build ## run wtt: alone it opens the screen, or for example make run ARGS="list --size"
-	@./target/release/wtt $(ARGS)
+run: build ## run phorest: alone it opens the screen, or for example make run ARGS="list --size"
+	@./target/release/phorest $(ARGS)
 
 picture: build $(PYTHON) ## draw the screen in several states into ./tmp/pictures, as SVG
 	@$(PYTHON) check/picture.py $(ONLY)

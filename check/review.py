@@ -301,6 +301,40 @@ def unknown_worktree_inside():
     answer(p, "remove", w, "--force", env=known)
 
 
+@check("live", "a purge leaves what holds a worktree of another repository, however deep, names it, and still takes the rest")
+def purge_keeps_other_worktrees():
+    p = place("purge_keeps_other_worktrees")
+    other, lib = repo(p / "elsewhere/other"), repo(p / "elsewhere/lib")
+    r = repo(p / "known/r")
+    git(r, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "sub"), git(r, "commit", "-qm", "sub")
+    known = {"PHOREST_ROOT": p / "known"}
+    held = {}
+    for i, at in enumerate(("x", "target/x", "sub/x", "clone/x")):
+        w = worktree(r, f"w{i}")
+        git(w, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init"), git(p, "clone", "-q", lib, w / "clone")
+        t = answer(p, "remove", w, "--force", env=known)["removed"]
+        inner = worktree(other, f"inner{i}", at=in_trash(t) / at)
+        write(inner / "unsaved.txt", "only here\n")
+        held[t["id"]] = t, inner
+    # A clone with a worktree of its own goes as a whole. That one still has the path from before the removal.
+    w = worktree(r, "whole")
+    git(p, "clone", "-q", lib, w / "clone"), git(w / "clone", "worktree", "add", "-qb", "own", w / "own")
+    whole = answer(p, "remove", w, "--force", env=known)["removed"]
+    for t in (whole, *(t for t, _ in held.values())):
+        age(t, 30)
+    for days in ((), ("--days", "0")):
+        rest = answer(p, "remove", worktree(r, "rest"), env=known)["removed"] if days else whole
+        got = answer(p, "trash", "--purge", *days, code=1, env=known)
+        same([t["id"] for t in got["purged"]], [rest["id"]], days)
+        same({t["id"] for t in got["trash"]}, set(held), days)
+        for _, inner in held.values():
+            assert str(inner) in got["error"], got["error"]
+            same(git(inner, "status", "--short"), "?? unsaved.txt", inner)
+    for t, inner in held.values():
+        git(other, "worktree", "remove", "--force", inner)
+    same(len(answer(p, "trash", "--purge", "--days", "0", env=known)["purged"]), len(held))
+
+
 @check("live", "files are named also where the settings of the worktree send git status to another folder")
 def status_elsewhere():
     p = place("status_elsewhere")

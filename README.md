@@ -31,7 +31,7 @@ phorest list       # the same as text
 phorest clean      # what is finished and could go. It removes nothing without --yes
 ```
 
-This shell now stands in the demo and sees only the demo. For your own worktrees, go on in a new shell in the clone.
+This shell now stands in the demo and sees only the demo. For your own worktrees, go on in a new shell in the clone, where the program is `./target/release/phorest` until you install it.
 
 [WALKTHROUGH.md](WALKTHROUGH.md) goes through every feature in 17 steps on that demo, with pictures of the real program.
 

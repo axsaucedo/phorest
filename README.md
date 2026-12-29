@@ -66,7 +66,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 | `wtt trash`, `wtt restore ID` | what can be restored, and putting one back as it was |
 | `wtt update` | fast-forwards main to origin in every repository |
 
-- Finished means merged, or squashed into main: its commits are not in main, but its work is. The other states: `open` has work that main lacks, `new` has no commit of its own yet, `main` is the main branch.
+- Finished means merged, or squashed into main: its commits are not in main, but its work is. The other states: `open` has work that main lacks, `new` has no commit of its own yet, `main` is the main branch, `detached` is on no branch, and `unknown` has no main to compare with.
 - WORKTREE is its name, its branch, REPOSITORY/NAME or its path, written in full.
 - Every command takes `--json`. In a pipe or with `NO_COLOR` the output is plain.
 - It shows which program or agent stands in a worktree, as `lsof` sees it.
@@ -75,7 +75,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 ## What it does with your work
 
 - `remove`, `clean` and `land` stop when something would be lost or a program is in the worktree, and name it: edits, untracked and ignored files, commits that are nowhere else, a rebase in progress. `remove --force` goes on past what the trash can keep, never past a program that runs.
-- A removed worktree moves to the trash with its edits, ignored files and branch. `wtt restore ID` puts it back as it was. After 14 days the next removal in that repository deletes it for good, or `wtt trash --purge` does. With `--days 0` that takes all of the trash at once. Until then it still takes its disk space. The trash lies in the git folder of its repository: delete that, or clone it anew in its place, and what was in the trash is gone. The 14 days go by the clock of your machine.
+- A removed worktree moves to the trash with its edits, ignored files and branch. `wtt restore ID` puts it back as it was. After 14 days the next removal in that repository deletes it for good, or `wtt trash --purge` does. Until then it still takes its disk space. `wtt trash --purge --days 0` deletes all of the trash now, for good, in every repository. The trash lies in the git folder of its repository: delete that, or clone it anew in its place, and what was in the trash is gone. The 14 days go by the clock of your machine.
 - `clean` keeps a finished worktree whose HEAD moved in the last 24 hours, since an agent that works there by absolute path cannot be seen.
 - `land` makes the merge commit that git would make, and knows of a conflict before it touches anything. Nothing is ever pushed.
 - Ctrl-C during a landing leaves nothing half done. Before main moves, everything is as it was. While git writes the files of main it is let finish, then `land` stops, names the commit and leaves the worktree, and a second `wtt land` ends it.

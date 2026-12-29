@@ -455,7 +455,7 @@ pub struct Status {
 /// Spike 1 shows why each of these settings is overridden: every one of them can hide a file.
 /// The error is the last line that git said.
 fn status(path: &Path, skip_submodules: &str) -> Result<Status, String> {
-    let args = "-c core.fileMode=true -c core.trustctime=true -c core.checkStat=default \
+    let args = "--work-tree=. -c core.fileMode=true -c core.trustctime=true -c core.checkStat=default \
                 status --porcelain=v2 -z --untracked-files=all --ignored=matching";
     let skip = format!("--ignore-submodules={skip_submodules}");
     let o = git(path, &args.split_whitespace().chain([&*skip]).collect::<Vec<_>>()).output();

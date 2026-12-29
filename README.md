@@ -33,6 +33,8 @@ wtt list       # the same as text
 wtt clean      # what is finished and could go. It removes nothing without --yes
 ```
 
+This shell now stands in the demo and sees only the demo. For your own worktrees, go on in a new shell in the clone.
+
 [WALKTHROUGH.md](WALKTHROUGH.md) goes through every feature in 17 steps on that demo, with pictures of the real program.
 
 ## Install
@@ -75,7 +77,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 ## What it does with your work
 
 - `remove`, `clean` and `land` stop when something would be lost or a program is in the worktree, and name it: edits, untracked and ignored files, commits that are nowhere else, a rebase in progress. `remove --force` goes on past what the trash can keep, never past a program that runs.
-- A removed worktree moves to the trash with its edits, ignored files and branch. `wtt restore ID` puts it back as it was. After 14 days the next removal in that repository deletes it for good, or `wtt trash --purge` does. Until then it still takes its disk space. `wtt trash --purge --days 0` deletes all of the trash now, for good, in every repository. The trash lies in the git folder of its repository: delete that, or clone it anew in its place, and what was in the trash is gone. The 14 days go by the clock of your machine.
+- A removed worktree moves to the trash with its edits, ignored files and branch. `wtt restore ID` puts it back as it was. After 14 days the next removal in that repository deletes it for good, or `wtt trash --purge` does, which leaves younger ones and does not say so. Until then it still takes its disk space. `wtt trash --purge --days 0` deletes all of the trash now, for good, in every repository. The trash lies in the git folder of its repository: delete that, or clone it anew in its place, and what was in the trash is gone. The 14 days go by the clock of your machine.
 - `clean` keeps a finished worktree whose HEAD moved in the last 24 hours, since an agent that works there by absolute path cannot be seen.
 - `land` makes the merge commit that git would make, and knows of a conflict before it touches anything. Nothing is ever pushed.
 - Ctrl-C during a landing leaves nothing half done. Before main moves, everything is as it was. While git writes the files of main it is let finish, then `land` stops, names the commit and leaves the worktree, and a second `wtt land` ends it.

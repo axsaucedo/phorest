@@ -19,7 +19,7 @@ Before a removal `facts::blockers` looks for what is only in that worktree. Each
 | `operation` | a rebase, am, merge, cherry-pick, revert or bisect in progress, or edits that a merge or a rebase put aside with autostash | yes |
 | `busy` | a program of this user has its folder or an open file in it, the shell of the caller included | no |
 | `locked` | somebody locked it with `git worktree lock` | no |
-| `nested` | another worktree lies inside it, or a repository that has worktrees elsewhere | no |
+| `nested` | another worktree lies inside it, also one of a repository that phorest does not know, or a repository that has worktrees elsewhere | no |
 | `main` | it is the main checkout, or the branch is main | no |
 | `other-disk` | it is not on the disk of the git folder, so it cannot be moved in one step | no |
 | `missing` | the folder is gone, or something else is there now | no |
@@ -27,6 +27,8 @@ Before a removal `facts::blockers` looks for what is only in that worktree. Each
 | `recent` | only for `clean`: the reflog of its HEAD changed in the last 24 hours | not asked by `remove` |
 
 Why: `--force` passes only what the trash can keep. A program that runs, and a question without an answer, cannot be kept.
+
+A worktree inside is known by its `.git` file, which leads to a git folder outside. One whose git folder cannot be read now counts too.
 
 ## Other remote branches do not make commits safe
 
@@ -97,3 +99,5 @@ Why: a git that dies while it writes files leaves half of them. The price is tha
 - A bare repository inside a worktree, with worktrees elsewhere, is not seen.
 - If a repository is copied with `cp -R`, a trashed worktree that lived outside of it can restore to the place of the original.
 - If git itself is killed with a signal while it writes the files of main, its `index.lock` stays and landing refuses until somebody clears it.
+- A worktree of another repository is not found when it lies in a clone that itself lies in the worktree.
+- A clone made with `git init --separate-git-dir` counts as `untracked` or `ignored`. Its commits lie elsewhere and stay, its files go to the trash.

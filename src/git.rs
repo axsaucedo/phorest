@@ -340,15 +340,18 @@ pub fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
     all.into_iter().map(|x| x.1).collect()
 }
 
-/// The shared git folders of the repositories below the roots.
-pub fn walk(roots: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+/// The shared git folders of the repositories below the roots, and the linked worktrees there of whatever repository.
+pub fn walk(roots: impl Iterator<Item = PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut found, mut linked) = (Vec::new(), Vec::new());
     let mut todo: Vec<PathBuf> =
         roots.filter(|r| !r.as_os_str().is_empty()).filter_map(|r| fs::canonicalize(r).ok()).collect();
     while let Some(dir) = todo.pop() {
         if dir.join(".git").is_dir() {
             found.extend(fs::canonicalize(dir.join(".git")));
             continue;
+        }
+        if self::linked(&dir).is_some() {
+            linked.push(dir.clone());
         }
         for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
             // The type of a link is link, so links are not followed.
@@ -357,7 +360,16 @@ pub fn walk(roots: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
             }
         }
     }
-    found
+    (found, linked)
+}
+
+/// The git folder of the linked worktree at `dir`, of whatever repository. That of a submodule has no `commondir`. One
+/// that cannot be read now, as on a disk that is not mounted, is known by its name, and given as the file has it.
+pub fn linked(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    let written = || Some(path(fs::read(&dot).ok()?.strip_prefix(b"gitdir: ")?));
+    let named = |a: &Path| !a.join("HEAD").exists() && a.parent().is_some_and(|p| p.ends_with("worktrees"));
+    pointer(&dot, "gitdir: ").or_else(written).filter(|a| a.join("commondir").exists() || named(a))
 }
 
 /// The shared git folder of the repository that `dir` lies in. For a submodule, that of the repository around it.

@@ -201,7 +201,7 @@ fn read_repos(only: Option<&PathBuf>, all: bool) -> Result<(Vec<Repo>, Vec<Strin
         None => {
             let home = || env::home_dir().map(|h| h.join("Programming").into_os_string());
             let roots = env::var_os("PHOREST_ROOT").or_else(home).unwrap_or_default();
-            let mut found = git::walk(env::split_paths(&roots));
+            let mut found = git::walk(env::split_paths(&roots)).0;
             found.extend(env::current_dir().ok().and_then(|d| git::discover(&d)));
             found
         }

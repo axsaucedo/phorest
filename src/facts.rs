@@ -81,7 +81,7 @@ pub fn facts(repo: &Repo, tree: &Tree, registered: &[&Path], programs: Option<&P
     let status = tree.admin.as_ref().map_or(Err(String::new()), |_| status(&tree.path, "none"));
     let count =
         |f: fn(&Status) -> &Vec<String>| status.as_ref().ok().filter(|s| s.missed.is_none()).map(|s| f(s).len());
-    let caches = status.iter().flat_map(|s| &s.caches).map(|c| tree.path.join(c)).collect();
+    let caches = status.iter().flat_map(|s| &s.caches).map(|c| tree.path.join(c.trim_end_matches('/'))).collect();
     let state = state(repo, tree);
     let busy = programs.map(|p| p.inside(&tree.path));
     let blockers = blockers(repo, tree, registered, state, status.as_ref(), busy.as_deref());
@@ -122,7 +122,7 @@ pub fn in_caches(tree: &Path, caches: &[PathBuf]) -> Vec<Blocker> {
     }
     inside.sort();
     let (nested, ignored): (Vec<_>, Vec<_>) =
-        inside.into_iter().partition(|r| has_worktrees_outside(&r.join(".git"), tree));
+        inside.into_iter().partition(|r| is_from_outside(r, tree) || has_worktrees_outside(&r.join(".git"), tree));
     let nested = nested.iter().map(|r| r.to_string_lossy().into_owned()).collect();
     let ignored = ignored.iter().map(|r| format!("{}/", r.strip_prefix(tree).unwrap_or(r).display())).collect();
     [("nested", nested), ("ignored", ignored)].map(|(kind, names)| Blocker { kind: kind.into(), names }).into()
@@ -223,10 +223,16 @@ fn blockers(
                 let modules = modules(&all);
                 // The main checkout never goes, and all worktrees may lie in it.
                 if !tree.main_checkout {
-                    let folders = status.iter().flat_map(|s| s.untracked.iter().chain(&s.ignored));
-                    let folders = folders.filter(|f| f.ends_with('/')).map(|f| tree.path.join(f));
-                    let own = submodules.iter().map(|s| tree.path.join(s)).filter(|s| s.join(".git").is_dir());
-                    let inside = git::walk(folders.chain(own)).into_iter().chain(modules.iter().cloned());
+                    let files = || status.iter().flat_map(|s| s.untracked.iter().chain(&s.ignored));
+                    let folders = files().filter(|f| f.ends_with('/')).map(|f| tree.path.join(f));
+                    // Of a worktree whose git folder cannot be read git names the files, and not the folder.
+                    let around = files().flat_map(|f| Path::new(f).ancestors().skip(1));
+                    let around: HashSet<&Path> = around.filter(|a| !a.as_os_str().is_empty()).collect();
+                    nested.extend(around.iter().map(|a| tree.path.join(a)).filter(|a| is_from_outside(a, &tree.path)));
+                    let own = submodules.iter().map(|s| tree.path.join(s));
+                    let (inside, linked) = git::walk(folders.chain(own));
+                    nested.extend(linked.into_iter().filter(|w| is_from_outside(w, &tree.path)));
+                    let inside = inside.into_iter().chain(modules.iter().cloned());
                     let inside = inside.filter(|r| has_worktrees_outside(r, &tree.path));
                     nested
                         .extend(inside.map(|r| if r.ends_with(".git") { r.parent().unwrap_or(&r).into() } else { r }));
@@ -241,6 +247,9 @@ fn blockers(
     } else {
         add("missing", vec![here]);
     }
+    // One of a repository that is known was found in both ways.
+    nested.sort();
+    nested.dedup();
     add("nested", nested.iter().map(|p| p.to_string_lossy().into_owned()).collect());
     match only_here(repo, tree, state) {
         Some(commits) => add("commits", commits),
@@ -298,6 +307,11 @@ fn index(path: &Path) -> Option<(Vec<String>, Vec<String>)> {
         }
     }
     Some((hidden, submodules))
+}
+
+/// Is this folder, which lies in `tree`, a worktree of a repository that does not?
+fn is_from_outside(dir: &Path, tree: &Path) -> bool {
+    git::linked(dir).is_some_and(|admin| !admin.starts_with(tree))
 }
 
 /// Does this repository, which lies in `tree`, have a worktree that does not? That one breaks when the repository moves.

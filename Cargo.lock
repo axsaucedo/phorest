@@ -141,6 +141,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "phorest"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -370,16 +380,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link 0.101.0",
-]
-
-[[package]]
-name = "phorest"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "libc",
- "serde",
- "serde_json",
 ]
 
 [[package]]

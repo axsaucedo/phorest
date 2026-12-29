@@ -329,7 +329,7 @@ Begin with what only reads. Open a new shell in the root of the clone, so that n
 - **Look for a mistake in `clean`:** is a worktree on the list to go whose work you still need? If so, stop there, that is a fault.
 - **The first change:** `./target/release/phorest remove NAME` on one finished worktree. It moves the folder into the `.git` folder of its repository and deletes the local branch. `./target/release/phorest restore NAME` undoes both.
 - **Until it is purged** a removed worktree still takes its disk space. After 14 days the next removal in that repository deletes it for good. `./target/release/phorest trash --purge --days 0` does so at once, for every repository, and cannot be undone.
-- `phorest update` reaches furthest: it fetches from the real remotes of every repository, also of those that `phorest list` does not show, and moves your local main forward. `phorest land` merges into your local main. No command undoes these two. Neither pushes.
+- `phorest update` reaches furthest: it fetches from the real remotes of every repository, also of those that `phorest list` does not show, and moves your local main forward. `phorest new` does that for the one repository it works in, and `phorest land` merges into your local main. No command undoes these three. None pushes.
 - **To have `phorest` in every shell,** install it into `~/.cargo/bin` and add the second line to your `~/.zshrc`. Then Enter on the screen changes the folder:
 
 ```sh
@@ -350,7 +350,7 @@ eval "$(phorest shell)"
 
 ## If something looks wrong
 
-From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 180, in about 20 minutes on a quiet machine:
+From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 180, in about 5 minutes:
 
 ```sh
 make test ONLY=remove

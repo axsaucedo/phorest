@@ -98,11 +98,11 @@ It looks for repositories in `~/Programming`, or in the folders that `PHOREST_RO
 
 The checks are Python programs that drive the built `phorest` from outside, on throwaway repositories under `tmp/`, and each says where its answer comes from.
 
-On 28 December 2026, on a machine that did other work too:
+On 29 December 2026, from a fresh clone, on a machine that did other work too:
 
-- `make lint` passes, from a fresh clone.
-- `make test` has 176 checks, and from a fresh clone all of them passed. Two needed a second run. `screen_motion` times the 200 ms in which the selection moves: it fails at low priority and passes alone. In `commit_blockers` a test repository could lack a commit when the machine was quick, which is mended.
-- Of the 176, 123 compare with git, du, lsof or zsh run at that moment, 10 with a published text, 1 with recorded output, and 42 hold only our own rule.
+- `make lint` passes.
+- `make test` has 180 checks, and all of them passed, in 5 minutes. They run side by side, each in a folder of its own.
+- Of the 180, 127 compare with git, du, lsof or zsh run at that moment, 10 with a published text, 1 with recorded output, and 42 hold only our own rule.
 - `make holdout` runs 283 more checks, written apart from the code from what the tool promises. All of them passed.
 
 ```sh

@@ -264,6 +264,42 @@ def repository_inside_named():
     answer(p, "remove", w, "--force")
 
 
+@check("live", "a worktree of a repository that phorest does not know is named as nested wherever it lies inside, and --force does not take it")
+def unknown_worktree_inside():
+    p = place("unknown_worktree_inside")
+    other, lib = repo(p / "elsewhere/other"), repo(p / "elsewhere/lib")
+    r = repo(p / "known/r")
+    write(r / ".git/info/exclude", ".venv\ntarget\nlogs\n")
+    git(r, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "sub"), git(r, "commit", "-qm", "sub")
+    known = {"PHOREST_ROOT": p / "known"}
+    for i, at in enumerate(("x", "new/deep/x", "logs/x", "target", ".venv/src/x", "sub/x")):
+        w = worktree(r, f"w{i}")
+        git(w, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init")
+        inner = worktree(other, f"inner{i}", at=w / at)
+        write(inner / "unsaved.txt", "only here\n")
+        for force in ((), ("--force",)):
+            same(kinds(answer(p, "remove", w, *force, code=1, env=known)).get("nested"), [str(inner)], (at, force))
+        same(git(inner, "status", "--short"), "?? unsaved.txt", at)
+        # The submodule alone is still one that --force may pass.
+        git(other, "worktree", "remove", "--force", inner)
+        answer(p, "remove", w, "--force", env=known)
+    # Its .git file has a relative path, or its repository is on a disk that is not there now.
+    for i, (at, away) in enumerate((a, b) for a in ("x", "new/deep/x", "logs/x", "target/x") for b in (False, True)):
+        w = worktree(r, f"v{i}")
+        git(other, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-qb", f"rel{i}", w / at)
+        write(w / at / "unsaved.txt", "only here\n")
+        if away:
+            other.rename(p / "away")
+        same(kinds(answer(p, "remove", w, "--force", code=1, env=known)).get("nested"), [str(w / at)], (at, away))
+        if away:
+            (p / "away").rename(other)
+        same(git(w / at, "status", "--short"), "?? unsaved.txt", at)
+    # What is left of a submodule whose git folder is gone is no worktree.
+    w = worktree(r, "broken")
+    write(w / "old/.git", f"gitdir: {r}/.git/modules/gone\n"), write(w / "old/file")
+    answer(p, "remove", w, "--force", env=known)
+
+
 @check("live", "a merge whose commit git has deleted already does not stop a removal")
 def merge_already_gone():
     p = place("merge_already_gone")

@@ -56,7 +56,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 | Command | Does |
 |---|---|
 | `wtt` | the screen: one list, with keys for everything below |
-| `wtt list [--all] [--size]` | every worktree of every repository, with branch, state, age, commits ahead and behind, and what exists only there |
+| `wtt list [--all] [--size]` | every worktree of every repository, with branch, state, age of its last commit, commits ahead and behind, and what exists only there |
 | `wtt new NAME` | a worktree and a branch from an up to date main, in `.github/worktrees/NAME` |
 | `wtt go PART` | jumps to the one whose name holds PART |
 | `wtt diff WORKTREE [--patch]` | what it changed since it left main, untracked files included |
@@ -67,6 +67,7 @@ It looks for repositories in `~/Programming`, or in the folders that `WTT_ROOT` 
 | `wtt update` | fast-forwards main to origin in every repository |
 
 - Finished means merged, or squashed into main: its commits are not in main, but its work is.
+- WORKTREE is its name, its branch, REPOSITORY/NAME or its path, written in full.
 - Every command takes `--json`. In a pipe or with `NO_COLOR` the output is plain.
 - It shows which program or agent stands in a worktree, as `lsof` sees it.
 - It keeps no state of its own: no database, no settings file, no daemon. The trash is git's own worktrees, moved into the `.git` folder and locked, so whoever deletes a repository deletes its trash too.

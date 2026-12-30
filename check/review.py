@@ -526,24 +526,31 @@ exec /usr/bin/git "$@"
 def committed_meanwhile():
     p = place("committed_meanwhile")
     r = repo(p / "r")
-    ws = {"detached": worktree(r, "detached", "--detach"), "branch": worktree(r, "branch")}
-    # An agent that stands elsewhere commits by absolute path, after git has said which commits are only here.
+    ws = {n: worktree(r, n, *more) for n, *more in (["detached", "--detach"], ["branch"], ["switched"])}
+    # An agent that stands elsewhere commits by absolute path, after git has said which commits are only here. The last
+    # one does it on a detached HEAD and goes back to its branch, so HEAD looks as before.
     executable(p / "bin/git", f"""#!/bin/sh
+there() {{ /usr/bin/git -C "{r}/.github/worktrees/$NAME" -c user.name=t -c user.email=t@t "$@" > /dev/null 2>&1; }}
 /usr/bin/git "$@"; code=$?
-case "$*" in *" rev-list "*" --not --"*) [ -e "{r}/.git/worktrees/$NAME/locked" ] &&
-  /usr/bin/git -C "{r}/.github/worktrees/$NAME" -c user.name=t -c user.email=t@t commit -q --allow-empty -m late > /dev/null 2>&1;; esac
+case "$*" in *" rev-list "*" --not --"*) if [ -e "{r}/.git/worktrees/$NAME/locked" ]; then
+  [ $NAME = switched ] && there switch --detach
+  there commit --allow-empty -m "late $$" && /usr/bin/git -C "{r}/.github/worktrees/$NAME" rev-parse HEAD > '{p}/made'
+  [ $NAME = switched ] && there switch switched
+fi;; esac
 exit $code
 """)
     for name, w in ws.items():
-        env, made = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NAME": name}, []
+        env, made = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NAME": name}, set()
         for force in ((), ("--force",)):
+            (p / "made").unlink(missing_ok=True)
             doc = answer(p, "remove", name, *force, code=1, env=env)
-            c = git(w, "rev-parse", "HEAD")
-            made.insert(0, c)
-            same(git(w, "log", "--format=%s", "main.."), "\n".join(["late"] * len(made)), "the fixture")
+            c = (p / "made").read_text().strip()
+            assert c not in made, "the fixture"
+            made.add(c)
             same(kinds(doc), {"commits": [c]}, (name, force))
-            same((kinds(listed(p)[str(w)]), answer(p, "trash")["trash"]), ({"commits": made}, []), (name, force))
-            same((git(w, "branch", "--show-current"), git(r, "for-each-ref", "refs/wtt")), (name if name == "branch" else "", ""), (name, force))
+            seen = {k: set(v) for k, v in kinds(listed(p)[str(w)]).items()}
+            same((seen, answer(p, "trash")["trash"]), ({"commits": made}, []), (name, force))
+            same((git(w, "branch", "--show-current"), git(r, "for-each-ref", "refs/wtt")), (name if name != "detached" else "", ""), (name, force))
 
 
 @check("live", "a commit with an old date in a worktree made just now does not make it look old to clean")

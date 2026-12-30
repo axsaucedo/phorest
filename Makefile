@@ -55,9 +55,10 @@ test-all: build $(PYTHON) ## every check there is, those of the holdout too, and
 	@$(MAKE) --no-print-directory -k -j $(JOBS) $(WORDS:%=all-holdout-%) || true
 	@$(MAKE) --no-print-directory all-timed || true
 	@cat $(PARTS:%=tmp/all/%.log) | awk -v all=$(THERE) -v bad="$$(cat $(PARTS:%=tmp/all/%.code) | grep -vcx 0)" ' \
-	  /^[0-9]+ checks, [0-9]+ failed/ { ok += $$1 - $$3; red += $$3 } \
+	  /^[0-9]+ were red beside the others/ { beside = $$1 } \
+	  /^[0-9]+ checks, [0-9]+ failed/ { ok += $$1 - $$3; red += $$3; if (beside) alone += beside - $$3; beside = 0 } \
 	  /^commands: / { for (i = 2; i <= NF; i++) { if ($$i == "passed") ok += $$(i - 1); if ($$i ~ /^failed/) red += $$(i - 1) } } \
-	  END { none = all - ok - red; printf "test-all: %d of %d checks passed, %d failed, %d did not run\n", ok, all, red, none; exit bad != 0 || none != 0 || !all }'
+	  END { none = all - ok - red; printf "test-all: %d of %d checks passed, %d of them only alone, %d failed, %d did not run\n", ok, all, alone, red, none; exit bad != 0 || none != 0 || !all }'
 
 .PHONY: $(PARTS:%=all-%)
 $(PARTS:%=all-%):

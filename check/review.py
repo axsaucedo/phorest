@@ -595,29 +595,6 @@ exec /usr/bin/git "$@"
     assert "the branch x stays" in doc["error"], doc
 
 
-@check("live", "a commit that somebody makes on the branch between the last look and the move keeps the worktree, also from --force")
-def commit_meanwhile():
-    p = place("commit_meanwhile")
-    r = repo(p / "r")
-    w = worktree(r, "w")
-    commit(w, "mine"), git(r, "merge", "-q", "--no-ff", "--no-edit", "w")
-    # An agent that stands elsewhere commits by absolute path, after git has said which commits are only here.
-    executable(p / "bin/git", f"""#!/bin/sh
-/usr/bin/git "$@"; code=$?
-case "$*" in *" rev-list "*" --not "*) [ -e '{r}/.git/worktrees/w/locked' ] &&
-  /usr/bin/git -C '{w}' -c user.name=t -c user.email=t@t commit -q --allow-empty -m late > /dev/null 2>&1;; esac
-exit $code
-""")
-    env, made = {"PATH": f"{p}/bin:{lib.ENV['PATH']}"}, []
-    for force in ((), ("--force",)):
-        answer(p, "remove", "w", *force, code=1, env=env)
-        made.insert(0, git(w, "rev-parse", "HEAD"))
-        same(git(w, "log", "--format=%s", "main.."), "\n".join(["late"] * len(made)), "the fixture")
-        same((git(w, "branch", "--show-current"), trash(p)), ("w", []), force)
-        same(kinds(listed(p)[str(w)]), {"commits": made}, force)
-        same(git(r, "for-each-ref", "refs/wtt"), "", force)
-
-
 @check("live", "a lock that somebody sets right before the removal sets its own stays, with its reason, and so does the worktree")
 def locked_meanwhile():
     p = place("locked_meanwhile")

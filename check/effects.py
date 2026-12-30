@@ -622,7 +622,7 @@ def other_shapes():
 def others_untouched():
     p = place("others_untouched")
     r, s = repo(p / "r"), repo(p / "s")
-    w, gone = worktree(r, "w"), worktree(r, "gone")
+    _w, gone = worktree(r, "w"), worktree(r, "gone")
     shutil.rmtree(gone)
     foreign = worktree(s, "foreign", at=gone)  # a worktree of another repository, where one of this was
     want = files(foreign)
@@ -789,7 +789,7 @@ def purge_only_ours():
     p = place("purge_only_ours")
     r = repo(p / "r")
     write(p / "mine/deep/x"), (p / "mine/deep").chmod(0o555)
-    w, v, m = worktree(r, "w"), worktree(r, "v"), worktree(r, "m")
+    w, _v, _m = worktree(r, "w"), worktree(r, "v"), worktree(r, "m")
     (w / "to-folder").symlink_to(p / "mine"), (w / "to-file").symlink_to(p / "mine/deep/x")
     write(w / "logs/shut/deep/x"), (w / "logs/shut/deep").chmod(0o555), (w / "logs/shut").chmod(0o500)
     write(w / "none/x"), (w / "none").chmod(0)
@@ -881,11 +881,9 @@ def purge_cut_off():
 
     steps += [lambda: soon(399), lambda: soon(200), lambda: soon(1)]
     steps += [lambda: (in_trash(t) / ".git").unlink(), lambda: shutil.rmtree(in_trash(t))]
-    when = "before"
     for i, step in enumerate(steps):
         w, want, t = one(f"w{i}")
         step(), time.sleep(0.2)
-        when = "after"
         if not purged(t):
             again = phorest(p, "restore", t["id"], "--json")
             if again.returncode == 0:

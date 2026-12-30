@@ -6,13 +6,12 @@ the look outside of ph. In a ph pane the shader of ph does the light, and no pic
 """
 
 import html
-import os
 import sys
 import time
 
 import lib
 from lib import commit, executable, git, place, repo, sleeper, worktree, write
-from screen import DOWN, ENTER, ESCAPE, Terminal, squashed
+from screen import DOWN, Terminal, squashed
 
 W, H = 9, 18  # one cell in pixels
 OUT = lib.ROOT / "tmp/pictures"

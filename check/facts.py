@@ -1153,7 +1153,7 @@ def diff_shapes():
     same((got["base"], [f["path"] for f in got["files"]]), (git(r, "rev-parse", "main"), ["own"]), "what came from main is not its own")
     git(lone, "checkout", "-q", "--orphan", "alone"), git(lone, "commit", "-qm", "root")
     shutil.rmtree(ws["gone"])
-    s = worktree(repo(p / "s", "trunk"), "nomain")
+    worktree(repo(p / "s", "trunk"), "nomain")
     worktree(r, "twice"), worktree(p / "s", "twice")
     for name in ("alone", "gone", "nomain", "nothing", "conf"):
         assert answer(p, "diff", name, code=1)["error"], name

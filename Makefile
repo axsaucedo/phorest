@@ -64,7 +64,10 @@ $(PARTS:%=all-%):
 	@log=tmp/all/$(@:all-%=%).log; begun=$$(date +%s); $(RUN) > $$log 2>&1; code=$$?; echo $$code > $${log%.log}.code; \
 	echo "$(@:all-%=%): exit code $$code, $$(($$(date +%s) - begun)) s"; [ $$code = 0 ] || { grep -E -A4 '^(FAIL|BROKEN CHECK|failed:|Traceback)' $$log; false; }
 
-lint: ## formatting, clippy, and the list of what may not be borrowed
+# ruff reads the Python of the project, and not holdout/, which somebody else writes.
+lint: ## formatting, clippy, ruff, and the list of what may not be borrowed
+	@command -v ruff > /dev/null || { echo "make lint needs ruff, which reads the Python"; exit 1; }
+	@ruff check --quiet --isolated --no-cache --select F,E9 check docs
 	@for n in $$(grep '^- \*\*' FORBIDDEN.md | grep -o '`[^`]*`' | tr -d '`' | sed 's/\*/.*/'); do \
 		if grep -x "name = \"$$n\"" Cargo.lock; then echo "FORBIDDEN.md does not allow this crate"; exit 1; fi; done
 	cargo fmt --check

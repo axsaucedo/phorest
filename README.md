@@ -47,7 +47,7 @@ That puts `phorest` into `~/.cargo/bin`. In a clone, `cargo install --path . --l
 eval "$(phorest shell)"
 ```
 
-It looks for repositories in `~/Programming`, or in the folders that `PHOREST_ROOT` names, separated by colons, and in the repository you stand in. If your code lies elsewhere, set `PHOREST_ROOT` first, or the list is nearly empty and does not say why. `phorest list` and `phorest clean` only read, so begin with those. They run git in every repository they find, and git follows the settings in its `.git` folder, which can name programs. So keep a `.git` folder that somebody else made, as from an unpacked archive, out of these folders.
+It looks for repositories in `~/Programming`, or in the folders that `PHOREST_ROOT` names, separated by colons, and in the repository you stand in. If your code lies elsewhere, set `PHOREST_ROOT` first, or the list is empty or nearly so. `phorest list` and `phorest clean` only read, so begin with those. They run git in every repository they find, and git follows the settings in its `.git` folder, which can name programs. So keep a `.git` folder that somebody else made, as from an unpacked archive, out of these folders.
 
 ## What works
 

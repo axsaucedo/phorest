@@ -10,6 +10,8 @@ The checks are Python programs that drive the built `phorest` from outside and s
 
 Why: checks written beside the code share its blind spots.
 
+`make test-all` runs both and counts them against what the files hold, so none can be left out unseen. The check that measures time, `ALONE` in `check/run.py`, runs last and alone.
+
 ## Every check says where its answer comes from
 
 `check/lib.py` registers each check with a source: `live` (git, du, lsof or zsh run at that moment), `recorded`, `published` (a specification) or `rule` (our own words). `make test` prints the count of each.

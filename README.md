@@ -110,6 +110,7 @@ make lint                 # formatting, clippy and FORBIDDEN.md
 make test                 # the checks in check/
 make test ONLY=remove     # only those whose name or sentence holds the word
 make holdout              # the checks in holdout/
+make test-all             # both, and how many of them passed: before a merge, with make lint
 ```
 
 [adrs/](adrs/README.md) is the architecture as it is now, and [.github/adrs/001-worktree-tool/](.github/adrs/001-worktree-tool/) is the design record of version 1, with the research and the spikes behind each decision.

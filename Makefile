@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup build run picture walkthrough test lint count holdout clean install start serve tests
+.PHONY: help setup build run picture walkthrough test test-all lint count holdout clean install start serve tests
 
 install: setup
 start serve: run
@@ -34,6 +34,35 @@ test: build $(PYTHON) ## run the checks in check/, or only the matching ones: ma
 
 holdout: build $(PYTHON) ## run the checks in holdout/, which are written apart from the code
 	@$(PYTHON) holdout/run.py
+
+# test-all is every check of check/ and holdout/, JOBS at a time: first check/, then holdout/ in one part for each command, and last and alone the
+# check that measures time. What a part printed is in tmp/all/PART.log. Not in it: make picture and make walkthrough, which draw and judge nothing.
+JOBS ?= 4
+LONG := remove screen land list
+WORDS := $(LONG) $(filter-out $(LONG),$(shell sed -n 's/^@check."\([a-z-]*\)".*/\1/p' holdout/*.py | sort -u))
+PARTS := check $(WORDS:%=holdout-%) timed
+all-check: RUN = TIMED=0 JOBS=$(JOBS) $(PYTHON) check/run.py
+all-timed: RUN = TIMED=1 $(PYTHON) check/run.py
+all-holdout-%: RUN = $(PYTHON) holdout/run.py $(@:all-holdout-%=%)
+# How many there are, asked apart from the runs: the marks in check/, and what the files of holdout/ register.
+THERE = $$(( $$(cat check/*.py | grep -c '^@check(') + $$($(PYTHON) -B -c 'import pathlib, sys; sys.path.insert(0, "holdout"); import lib; \
+	  [__import__(f.stem) for f in pathlib.Path("holdout").glob("*.py") if f.stem != "run"]; print(len(lib.CHECKS))') ))
+
+test-all: build $(PYTHON) ## every check there is, those of the holdout too, and how many passed: before a merge
+	@for tool in git lsof du zsh; do command -v $$tool > /dev/null || { echo "make test-all needs $$tool, which is not on this machine"; exit 1; }; done
+	@mkdir -p tmp/all && for p in $(PARTS); do echo none > tmp/all/$$p.code; : > tmp/all/$$p.log; done
+	@$(MAKE) --no-print-directory all-check || true
+	@$(MAKE) --no-print-directory -k -j $(JOBS) $(WORDS:%=all-holdout-%) || true
+	@$(MAKE) --no-print-directory all-timed || true
+	@cat $(PARTS:%=tmp/all/%.log) | awk -v all=$(THERE) -v bad="$$(cat $(PARTS:%=tmp/all/%.code) | grep -vcx 0)" ' \
+	  /^[0-9]+ checks, [0-9]+ failed/ { ok += $$1 - $$3; red += $$3 } \
+	  /^commands: / { for (i = 2; i <= NF; i++) { if ($$i == "passed") ok += $$(i - 1); if ($$i ~ /^failed/) red += $$(i - 1) } } \
+	  END { none = all - ok - red; printf "test-all: %d of %d checks passed, %d failed, %d did not run\n", ok, all, red, none; exit bad != 0 || none != 0 || !all }'
+
+.PHONY: $(PARTS:%=all-%)
+$(PARTS:%=all-%):
+	@log=tmp/all/$(@:all-%=%).log; begun=$$(date +%s); $(RUN) > $$log 2>&1; code=$$?; echo $$code > $${log%.log}.code; \
+	echo "$(@:all-%=%): exit code $$code, $$(($$(date +%s) - begun)) s"; [ $$code = 0 ] || { grep -E -A4 '^(FAIL|BROKEN CHECK|failed:|Traceback)' $$log; false; }
 
 lint: ## formatting, clippy, and the list of what may not be borrowed
 	@for n in $$(grep '^- \*\*' FORBIDDEN.md | grep -o '`[^`]*`' | tr -d '`' | sed 's/\*/.*/'); do \

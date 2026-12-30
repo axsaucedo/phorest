@@ -202,8 +202,14 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
             return Err(undo(No::Blocked(vec![Blocker { kind: "unknown".into(), names }])));
         }
     }
+    // Or committed by its whole path, from anywhere. That commit was not looked at, so --force does not take it either.
+    match point(admin, &at, &note).and_then(|()| facts::since(&at, note.head.as_deref())) {
+        Ok(names) if names.is_empty() => {}
+        Ok(names) => return Err(undo(No::Blocked(vec![Blocker { kind: "commits".into(), names }]))),
+        Err(e) => return Err(undo(e.into())),
+    }
     // And what somebody who is nowhere near wrote by its whole path in that time is named too.
-    match point(admin, &at, &note).and_then(|()| facts::loose(&at)) {
+    match facts::loose(&at) {
         Ok(late) => {
             if facts::add(&mut forced, late) && mode != Mode::Force {
                 return Err(undo(No::Blocked(forced)));

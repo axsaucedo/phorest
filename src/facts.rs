@@ -339,6 +339,14 @@ pub fn left_behind(path: &Path, admin: &Path) -> Option<Vec<String>> {
     still_there(path, log.lines().filter_map(from).collect())
 }
 
+/// The commits that HEAD has got since it was at `head`. A branch without a commit was at none, and it stays when the
+/// worktree goes.
+pub fn since(path: &Path, head: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(head) = head else { return Ok(Vec::new()) };
+    let new = read(&mut git(path, &["rev-list", "HEAD", "--not", head])).ok_or("git rev-list failed")?;
+    Ok(text(&new).lines().map(str::to_string).collect())
+}
+
 /// Those of these commits that git has not deleted.
 pub fn still_there(path: &Path, mut commits: Vec<String>) -> Option<Vec<String>> {
     commits.sort();

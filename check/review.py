@@ -522,6 +522,30 @@ exec /usr/bin/git "$@"
     same(git(w, "status", "--porcelain"), " M a.txt\n?? before\n?? late")
 
 
+@check("live", "a commit that somebody makes between the last look and the move keeps the worktree and is named, also with --force")
+def committed_meanwhile():
+    p = place("committed_meanwhile")
+    r = repo(p / "r")
+    ws = {"detached": worktree(r, "detached", "--detach"), "branch": worktree(r, "branch")}
+    # An agent that stands elsewhere commits by absolute path, after git has said which commits are only here.
+    executable(p / "bin/git", f"""#!/bin/sh
+/usr/bin/git "$@"; code=$?
+case "$*" in *" rev-list "*" --not --"*) [ -e "{r}/.git/worktrees/$NAME/locked" ] &&
+  /usr/bin/git -C "{r}/.github/worktrees/$NAME" -c user.name=t -c user.email=t@t commit -q --allow-empty -m late > /dev/null 2>&1;; esac
+exit $code
+""")
+    for name, w in ws.items():
+        env, made = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NAME": name}, []
+        for force in ((), ("--force",)):
+            doc = answer(p, "remove", name, *force, code=1, env=env)
+            c = git(w, "rev-parse", "HEAD")
+            made.insert(0, c)
+            same(git(w, "log", "--format=%s", "main.."), "\n".join(["late"] * len(made)), "the fixture")
+            same(kinds(doc), {"commits": [c]}, (name, force))
+            same((kinds(listed(p)[str(w)]), answer(p, "trash")["trash"]), ({"commits": made}, []), (name, force))
+            same((git(w, "branch", "--show-current"), git(r, "for-each-ref", "refs/wtt")), (name if name == "branch" else "", ""), (name, force))
+
+
 @check("live", "a commit with an old date in a worktree made just now does not make it look old to clean")
 def old_date():
     p = place("old_date")

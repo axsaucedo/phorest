@@ -1,11 +1,13 @@
 """What an adversarial review found: sequences of real events after which the promise of ADR-001 does not hold."""
 
 import os
+import re
 import shutil
 import subprocess
+import time
 
 import lib
-from effects import age, attack, calm, files, in_trash, note, run_git_fails
+from effects import Cut, age, attack, back, calm, files, in_trash, note, run_git_fails, trash, whole
 from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, phorest
 
 
@@ -635,3 +637,67 @@ exec /usr/bin/git "$@"
     doc = answer(p, "new", "x", code=1, cwd=r, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
     same(git(r, "rev-parse", "--verify", "-q", "refs/heads/x", ok=False), (p / "commit").read_text().strip())
     assert "the branch x stays" in doc["error"], doc
+
+
+@check("live", "a lock that somebody sets right before the removal sets its own stays, with its reason, and so does the worktree")
+def locked_meanwhile():
+    p = place("locked_meanwhile")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    before = files(w)
+    executable(p / "bin/git", f"""#!/bin/sh
+case "$*" in *" worktree lock --reason trash "*) /usr/bin/git -C '{r}' worktree lock --reason 'on a stick' '{w}';; esac
+exec /usr/bin/git "$@"
+""")
+    for force in ((), ("--force",)):
+        answer(p, "remove", "w", *force, code=1, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
+        same(kinds(listed(p)[str(w)]), {"locked": ["on a stick"]}, force)
+        same((files(w), trash(p)), (before, []), force)
+        git(r, "worktree", "unlock", w)
+
+
+@check("live", "a worktree that is reached through a link goes and comes back, and what lies beside it there stays, also at a purge")
+def behind_a_link():
+    p = place("behind_a_link")
+    for name in ("folder", "worktree"):
+        r, far = repo(p / name / "r"), p / name / "far"
+        write(far / "mine/x"), write(far / "loose")
+        link = r / ".github/worktrees"
+        if name == "folder":  # all worktrees lie elsewhere
+            link.parent.mkdir(), link.symlink_to(far)
+            w = worktree(r, "w")
+        else:  # somebody moved this one away and left a link
+            w = worktree(r, "w")
+            w.rename(far / "w"), w.symlink_to(far / "w")
+            link = w
+        write(w / "untracked")
+        before, beside = files(w), files(far / "mine")
+        t = answer(p / name, "remove", far / "w", "--force")["removed"]
+        assert not (far / "w").exists() and link.is_symlink(), name
+        same(answer(p / name, "restore", t["id"])["path"], str(far / "w"))
+        same((files(w), git(w, "branch", "--show-current")), (before, "w"), name)
+        t = answer(p / name, "remove", far / "w", "--force")["removed"]
+        same([x["id"] for x in answer(p / name, "trash", "--purge", "--days", "0")["purged"]], [t["id"]])
+        same((files(far / "mine"), (far / "loose").exists(), link.is_symlink()), (beside, True, True), name)
+
+
+@check("live", "a removal that was cut off before the move is never purged, however old it is")
+def cut_off_long_ago():
+    p = place("cut_off_long_ago")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    write(w / "untracked"), commit(w, "mine")
+    want, cut = whole(r, w), Cut(p)
+    calls = cut(p, "remove", "w", "--force")
+    answer(p, "restore", trash(p)[0]["id"])
+    cut(p, "remove", "w", "--force", at=next(i for i, c in enumerate(calls) if "worktree lock" in c) + 1, when="after")
+    f = r / ".git/worktrees/w/locked"
+    old = f.read_text()
+    f.write_text(re.sub(r'"time":\d+', f'"time":{int(time.time()) - 60 * 86400}', old))
+    assert f.read_text() != old and w.exists(), "the fixture"
+    # By itself at the end of another removal, by its age, and with everything else.
+    same(answer(p, "remove", worktree(r, "other"))["purged"], [])
+    same(answer(p, "trash", "--purge")["purged"], [])
+    assert str(w) not in [t["path"] for t in answer(p, "trash", "--purge", "--days", "0")["purged"]]
+    same(answer(p, "restore", "w")["path"], str(w))
+    back(want, r, w)

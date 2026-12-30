@@ -553,6 +553,19 @@ exit $code
             same((git(w, "branch", "--show-current"), git(r, "for-each-ref", "refs/wtt")), (name if name != "detached" else "", ""), (name, force))
 
 
+@check("live", "a worktree with a file called HEAD and a folder called like its branch says which commits are only here, and can be removed")
+def files_like_refs():
+    p = place("files_like_refs")
+    r = repo(p / "r")
+    w = worktree(r, "named")
+    write(w / "HEAD"), write(w / "refs/heads/named/x")
+    git(w, "add", "."), git(w, "commit", "-qm", "named")
+    c = git(w, "rev-parse", "--verify", "refs/heads/named")
+    same(kinds(answer(p, "remove", "named", code=1)), {"commits": [c]})
+    answer(p, "remove", "named", "--force")
+    same((w.exists(), [t["path"] for t in answer(p, "trash")["trash"]]), (False, [str(w)]))
+
+
 @check("live", "a commit with an old date in a worktree made just now does not make it look old to clean")
 def old_date():
     p = place("old_date")

@@ -379,6 +379,7 @@ fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
     }
     args.extend(["--branches".into(), "--tags".into()]);
     args.extend(refs.main.as_ref().filter(|m| m.on_origin).map(|m| format!("refs/remotes/origin/{}", m.name)));
+    args.push("--".into()); // else a file in the worktree that is called like a ref makes git refuse
     read(&mut git(dir, &args)).map(|o| text(&o).lines().map(str::to_string).collect())
 }
 

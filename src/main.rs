@@ -250,7 +250,9 @@ fn list(args: &Args) -> Result<(), Failure> {
     } else {
         print_list(&worktrees, args.size);
         if worktrees.is_empty() && args.repo.is_none() {
-            eprintln!("phorest: it looked in the folders of PHOREST_ROOT, or without that in ~/Programming, and in the repository you stand in");
+            eprintln!(
+                "phorest: it looked in the folders of PHOREST_ROOT, or without that in ~/Programming, and in the repository you stand in"
+            );
         }
     }
     Ok(())

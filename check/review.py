@@ -430,7 +430,8 @@ def both_copies():
 @check("live", "git's own fsmonitor daemon does not keep a worktree, and a removal stops it")
 def fsmonitor():
     # The name of a socket has room for 103 letters. A longer path gives lsof only the name of the file, as git then goes to its folder.
-    for name in ("fsmonitor", "fsmonitor-" + "x" * 80):
+    # The first is short only if the path of this clone has less than 50 letters, as on GitHub's Macs. Else both are long.
+    for name in ("f", "f" * 80):
         p = place(name)
         r = repo(p / "r")
         w = worktree(r, "w")

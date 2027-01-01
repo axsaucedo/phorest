@@ -429,20 +429,23 @@ def both_copies():
 
 @check("live", "git's own fsmonitor daemon does not keep a worktree, and a removal stops it")
 def fsmonitor():
-    p = place("fsmonitor")
-    r = repo(p / "r")
-    w = worktree(r, "w")
-    git(r, "config", "core.fsmonitor", "true"), git(w, "status")
-    socket = r / ".git/worktrees/w/fsmonitor--daemon.ipc"
-    try:
-        assert not run_git_fails(w, "fsmonitor--daemon", "status"), "the fixture: no daemon"
-        same(listed(p)[str(w)]["busy"], [])
-        t = answer(p, "remove", "w")["removed"]
-        assert not socket.exists(), "the daemon still runs"
-        answer(p, "restore", t["id"])
-    finally:
-        for d in (r, w, *(in_trash(t) for t in answer(p, "trash")["trash"])):
-            d.exists() and git(d, "fsmonitor--daemon", "stop", ok=False)
+    # The name of a socket has room for 103 letters. A longer path gives lsof only the name of the file, as git then goes to its folder.
+    # The first is short only if the path of this clone has at most 44 letters, as on GitHub's Macs. Else both are long.
+    for name in ("f", "f" * 80):
+        p = place(name)
+        r = repo(p / "r")
+        w = worktree(r, "w")
+        git(r, "config", "core.fsmonitor", "true"), git(w, "status")
+        socket = r / ".git/worktrees/w/fsmonitor--daemon.ipc"
+        try:
+            assert not run_git_fails(w, "fsmonitor--daemon", "status"), "the fixture: no daemon"
+            same(listed(p)[str(w)]["busy"], [], name)
+            t = answer(p, "remove", "w")["removed"]
+            assert not socket.exists(), "the daemon still runs"
+            answer(p, "restore", t["id"])
+        finally:
+            for d in (r, w, *(in_trash(t) for t in answer(p, "trash")["trash"])):
+                d.exists() and git(d, "fsmonitor--daemon", "stop", ok=False)
 
 
 @check("live", "the edits that a stopped rebase put aside are named and come back from the trash, also after gc, in both of git's ways to rebase")

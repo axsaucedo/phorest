@@ -1139,24 +1139,30 @@ def land_hooks():
         same([n in said for n in ("pre-merge-commit", "commit-msg")], [n in names for n in ("pre-merge-commit", "commit-msg")], said)
         assert not (p / "ran").exists()
 
-    for name in ("folder", "hooksPath", "switched off", "none"):
-        p = cloned(f"land_hooks_{name.replace(' ', '_')}")
+    for name in ("folder", "hooksPath", "switched off", "none", "settings", "settings, off"):
+        p = cloned(f"land_hooks_{name.replace(', ', '_').replace(' ', '_')}")
         r = p / "r"
         w = worktree(r, "w")
         folder = r / ("team/hooks" if name == "hooksPath" else ".git/hooks")
-        for h in ("pre-merge-commit", "commit-msg") if name != "none" else ("pre-commit",):
+        if name.startswith("settings"):
+            git(r, "config", "hook.mine.event", "commit-msg"), git(r, "config", "hook.mine.command", f"echo commit-msg >> '{p}/ran'; :")
+            git(r, "config", "hook.mine.enabled", str(name == "settings").lower())
+        for h in ("pre-merge-commit", "commit-msg") if name in ("folder", "hooksPath", "switched off") else ("pre-commit",):
             write(folder / h, f"#!/bin/sh\necho {h} >> '{p}/ran'\n"), (folder / h).chmod(0o644 if name == "switched off" else 0o755)
         if name == "hooksPath":
             git(r, "config", "core.hooksPath", "team/hooks")
         git(w, "commit", "-q", "--allow-empty", "--no-verify", "-m", "x")
+        # The reference: what a plain merge runs. git runs the hooks in settings since 2.54, and there the twin has its own path.
         q = twin_of(p)
-        ours = ("pre-merge-commit", "commit-msg") if name in ("folder", "hooksPath") else ()
-        named(p, *ours)
-        # The reference: these two are what a plain merge runs.
         git(q / "r", "merge", "-q", "--no-ff", "--no-edit", "w")
-        same((p / "ran").read_text().split() if (p / "ran").exists() else [], list(ours), name)
+        ours = [h for d in (p, q) if (d / "ran").exists() for h in (d / "ran").read_text().split()]
+        if name == "settings":
+            same(ours, ["commit-msg"] if git(r, "hook", "list", "commit-msg", ok=False) else [], name)
+        else:
+            same(ours, ["pre-merge-commit", "commit-msg"] if name in ("folder", "hooksPath") else [], name)
+        (p / "ran").unlink(missing_ok=True)
+        named(p, *ours)
         if ours:
-            (p / "ran").unlink()
             answer(p, "restore", trash(p)[0]["id"])
             named(p)  # nothing is merged now, so no hook was passed over
 

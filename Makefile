@@ -48,14 +48,12 @@ all-holdout-%: RUN = $(PYTHON) holdout/run.py $(@:all-holdout-%=%)
 THERE = $$(( $$(cat check/*.py | grep -c '^@check(') + $$($(PYTHON) -B -c 'import pathlib, sys; sys.path.insert(0, "holdout"); import lib; \
 	  [__import__(f.stem) for f in pathlib.Path("holdout").glob("*.py") if f.stem != "run"]; print(len(lib.CHECKS))') ))
 
-# Inside a run of ph heavy, what judges time waits until nothing else runs on this Mac. Anywhere else it just runs.
-BY_ITSELF := $(if $(HEAVY_HELD),env HEAVY_SUITE=1 ph heavy)
 test-all: build $(PYTHON) ## every check there is, those of the holdout too, and how many passed: before a merge
 	@for tool in git lsof du zsh; do command -v $$tool > /dev/null || { echo "make test-all needs $$tool, which is not on this machine"; exit 1; }; done
 	@mkdir -p tmp/all && for p in $(PARTS); do echo none > tmp/all/$$p.code; : > tmp/all/$$p.log; done
 	@$(MAKE) --no-print-directory all-check || true
 	@$(MAKE) --no-print-directory -k -j $(JOBS) $(WORDS:%=all-holdout-%) || true
-	@$(BY_ITSELF) $(MAKE) --no-print-directory all-timed || true
+	@$(MAKE) --no-print-directory all-timed || true
 	@cat $(PARTS:%=tmp/all/%.log) | awk -v all=$(THERE) -v bad="$$(cat $(PARTS:%=tmp/all/%.code) | grep -vcx 0)" ' \
 	  /^[0-9]+ were red beside the others/ { beside = $$1 } \
 	  /^[0-9]+ checks, [0-9]+ failed/ { ok += $$1 - $$3; red += $$3; if (beside) alone += beside - $$3; beside = 0 } \

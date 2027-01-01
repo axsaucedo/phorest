@@ -2,7 +2,7 @@
 
 ## What it is
 
-`phorest` shows every git worktree of all your repositories in one place, and creates, enters, lands and clears them away. It is for somebody who runs many agents, each in a worktree of its own, and loses sight of which are finished. Its promise is that nothing that exists only in a worktree goes away without being named, and that what goes away can be brought back for 14 days. It is checked against `git`, `du` and `lsof` run live beside it: 180 checks, and 283 more that were written apart from the code.
+`phorest` shows every git worktree of all your repositories in one place, and creates, enters, lands and clears them away. It is for somebody who runs many agents, each in a worktree of its own, and loses sight of which are finished. Its promise is that nothing that exists only in a worktree goes away without being named, and that what goes away can be brought back for 14 days. It is checked against `git`, `du` and `lsof` run live beside it: 186 checks, and 283 more that were written apart from the code.
 
 ## How it is built
 
@@ -350,7 +350,7 @@ eval "$(phorest shell)"
 
 ## If something looks wrong
 
-From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 180, in about 5 minutes:
+From the root of the clone, this runs only the checks whose name or description holds the word (the name of a file does not count). Without `ONLY` it runs all 186, in about 5 minutes:
 
 ```sh
 make test ONLY=remove

@@ -101,7 +101,7 @@ The checks are Python programs that drive the built `phorest` from outside, on t
 On 29 December 2026, from a fresh clone, on a machine that did other work too:
 
 - `make lint` passes.
-- `make test` has 180 checks, and all of them passed, in 5 minutes. They run side by side, each in a folder of its own.
+- `make test` had 180 checks, and all of them passed, in 5 minutes. It has 186 now. They run side by side, each in a folder of its own.
 - Of the 180, 127 compare with git, du, lsof or zsh run at that moment, 10 with a published text, 1 with recorded output, and 42 hold only our own rule.
 - `make holdout` runs 283 more checks, written apart from the code from what the tool promises. All of them passed.
 

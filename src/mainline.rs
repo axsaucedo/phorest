@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::ffi::OsStr;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -591,10 +591,22 @@ fn merge(repo: &Repo, branch: &str, tip: &str) -> Result<String, String> {
     let repo = &git::open(&repo.common)?;
     match move_main(repo, commit) {
         (Outcome::Updated, _) => {
-            // Asked where main is checked out, since core.hooksPath may be relative. git also knows the ones in settings.
+            // Asked where main is checked out, since core.hooksPath may be relative. `git hook list` knows the ones in
+            // settings too, but came with git 2.54. No older git runs any but the files.
             let holder = repo.trees.iter().find(|t| t.branch.as_ref() == Some(&main.name));
             let at = holder.map_or(&repo.path, |t| &t.path);
-            let has = |hook: &&str| read(&mut effect(at, &["hook", "list", hook])).is_some_and(|l| !l.is_empty());
+            let file = |hook: &str| {
+                let form = ["rev-parse", "--path-format=absolute", "--git-path", &format!("hooks/{hook}")];
+                let found = line(&mut effect(at, &form)).and_then(|f| fs::metadata(f).ok());
+                found.is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            };
+            // One that is switched off has that word and a tab before its name: disabled, or event-disabled.
+            let off = |l: &str| l.split_once('\t').is_some_and(|(word, _)| word.ends_with("disabled"));
+            let listed = |hook: &str| {
+                let all = read(&mut effect(at, &["hook", "list", hook]));
+                all.is_some_and(|all| text(&all).lines().any(|l| !off(l)))
+            };
+            let has = |hook: &&str| file(hook) || listed(hook);
             let hooks: Vec<&str> = ["pre-merge-commit", "commit-msg"].into_iter().filter(has).collect();
             if !hooks.is_empty() {
                 remark(&format!("not run for this merge: the {} hook", hooks.join(" hook and the ")));

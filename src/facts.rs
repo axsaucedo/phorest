@@ -547,14 +547,15 @@ pub fn programs() -> Option<Programs> {
             "R" => p.parent = value.parse().ok()?,
             "c" => p.name = value.to_string(),
             "f" => is_folder = value == "cwd",
+            // Its socket, by its whole path, or by its name alone if that path is too long for a socket. git starts this
+            // daemon by itself, and again when it needs it.
+            "n" if value.rsplit('/').next() == Some("fsmonitor--daemon.ipc") => p.monitor = true,
             "n" if value.starts_with('/') => {
                 if is_folder {
                     p.folder = Some(value.to_string());
                 }
                 p.paths.push(value.to_string());
             }
-            // Its socket, by a name that may be relative. git starts this daemon by itself, and again when it needs it.
-            "n" if value.ends_with("fsmonitor--daemon.ipc") => p.monitor = true,
             _ => {}
         }
     }

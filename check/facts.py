@@ -70,6 +70,23 @@ def walk():
     same(set(listed(p, env={"PHOREST_ROOT": f"{p}:{q}:{p}/nowhere:"})), {str(out), str(far)})
 
 
+@check("rule", "an empty list says where it looked, on stderr, and not in --json, for one repository or when there is something to show")
+def empty_list():
+    p = place("empty_list")
+    r = repo(p / "r")
+
+    def said(*args):
+        out = phorest(p, "list", *args)
+        same(out.returncode, 0, out.stderr)
+        return b"PHOREST_ROOT" in out.stderr, b"PHOREST_ROOT" in out.stdout
+
+    same(said(), (True, False))
+    same(said("--json"), (False, False))
+    same(said("--repo", r), (False, False))
+    worktree(r, "w")
+    same(said(), (False, False))
+
+
 @check("rule", "the repository of the current folder is added, also through a link into a subfolder")
 def current_folder():
     p, q = place("current_folder"), place("current_folder2")
@@ -1153,7 +1170,7 @@ def diff_shapes():
     same((got["base"], [f["path"] for f in got["files"]]), (git(r, "rev-parse", "main"), ["own"]), "what came from main is not its own")
     git(lone, "checkout", "-q", "--orphan", "alone"), git(lone, "commit", "-qm", "root")
     shutil.rmtree(ws["gone"])
-    s = worktree(repo(p / "s", "trunk"), "nomain")
+    worktree(repo(p / "s", "trunk"), "nomain")
     worktree(r, "twice"), worktree(p / "s", "twice")
     for name in ("alone", "gone", "nomain", "nothing", "conf"):
         assert answer(p, "diff", name, code=1)["error"], name

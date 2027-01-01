@@ -624,7 +624,7 @@ def screen_land():
 @check("live", "u brings main up to date in every repository, and tells where it cannot and why")
 def screen_update():
     p = cloned("screen_update")
-    r, lone = p / "r", repo(p / "lone")
+    r, _lone = p / "r", repo(p / "lone")
     worktree(r, "w")
     tip = push(p, {"theirs": "x\n"})
     git(p, "clone", "-q", p / "origin.git", p / "split")

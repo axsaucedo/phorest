@@ -7,6 +7,7 @@ use crate::facts::{self, Blocker, Facts};
 use crate::git::{self, Note, Repo, Tree, git};
 use crate::mainline;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Permissions, TryLockError};
 use std::io::{Error, ErrorKind};
@@ -202,8 +203,26 @@ pub fn remove(common: &Path, path: &Path, registered: &[&Path], mode: Mode) -> R
             return Err(undo(No::Blocked(vec![Blocker { kind: "unknown".into(), names }])));
         }
     }
+    // Or committed by its whole path, from anywhere. Nobody was shown that commit, so --force does not take it either.
+    let commits = || {
+        point(admin, &at, &note)?;
+        let now = git::open(common)?;
+        let mut all = now.trash.iter().chain(&now.trees);
+        let tree = all.find(|t| t.note.as_ref().is_some_and(|n| n.id == note.id)).ok_or("git does not list it")?;
+        facts::commits(&now, tree)
+    };
+    match commits() {
+        Ok(mut names) => {
+            let shown: HashSet<&String> = forced.iter().flat_map(|b| &b.names).collect();
+            names.retain(|n| !shown.contains(n));
+            if !names.is_empty() {
+                return Err(undo(No::Blocked(vec![Blocker { kind: "commits".into(), names }])));
+            }
+        }
+        Err(e) => return Err(undo(e.into())),
+    }
     // And what somebody who is nowhere near wrote by its whole path in that time is named too.
-    match point(admin, &at, &note).and_then(|()| facts::loose(&at)) {
+    match facts::loose(&at) {
         Ok(late) => {
             if facts::add(&mut forced, late) && mode != Mode::Force {
                 return Err(undo(No::Blocked(forced)));

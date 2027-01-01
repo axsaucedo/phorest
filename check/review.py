@@ -1,11 +1,13 @@
 """What an adversarial review found: sequences of real events after which the promise of ADR-001 does not hold."""
 
 import os
+import re
 import shutil
 import subprocess
+import time
 
 import lib
-from effects import age, attack, calm, files, in_trash, note, run_git_fails
+from effects import Cut, age, attack, back, calm, files, in_trash, note, run_git_fails, trash, whole
 from lib import answer, check, commit, executable, git, kinds, listed, place, repo, same, worktree, write, phorest
 
 
@@ -522,6 +524,50 @@ exec /usr/bin/git "$@"
     same(git(w, "status", "--porcelain"), " M a.txt\n?? before\n?? late")
 
 
+@check("live", "a commit that somebody makes between the last look and the move keeps the worktree and is named, also with --force")
+def committed_meanwhile():
+    p = place("committed_meanwhile")
+    r = repo(p / "r")
+    ws = {n: worktree(r, n, *more) for n, *more in (["detached", "--detach"], ["branch"], ["switched"])}
+    # An agent that stands elsewhere commits by absolute path, after git has said which commits are only here. The last
+    # one does it on a detached HEAD and goes back to its branch, so HEAD looks as before.
+    executable(p / "bin/git", f"""#!/bin/sh
+there() {{ /usr/bin/git -C "{r}/.github/worktrees/$NAME" -c user.name=t -c user.email=t@t "$@" > /dev/null 2>&1; }}
+/usr/bin/git "$@"; code=$?
+case "$*" in *" rev-list "*" --not --"*) if [ -e "{r}/.git/worktrees/$NAME/locked" ]; then
+  [ $NAME = switched ] && there switch --detach
+  there commit --allow-empty -m "late $$" && /usr/bin/git -C "{r}/.github/worktrees/$NAME" rev-parse HEAD > '{p}/made'
+  [ $NAME = switched ] && there switch switched
+fi;; esac
+exit $code
+""")
+    for name, w in ws.items():
+        env, made = {"PATH": f"{p}/bin:{lib.ENV['PATH']}", "NAME": name}, set()
+        for force in ((), ("--force",)):
+            (p / "made").unlink(missing_ok=True)
+            doc = answer(p, "remove", name, *force, code=1, env=env)
+            c = (p / "made").read_text().strip()
+            assert c not in made, "the fixture"
+            made.add(c)
+            same(kinds(doc), {"commits": [c]}, (name, force))
+            seen = {k: set(v) for k, v in kinds(listed(p)[str(w)]).items()}
+            same((seen, answer(p, "trash")["trash"]), ({"commits": made}, []), (name, force))
+            same((git(w, "branch", "--show-current"), git(r, "for-each-ref", "refs/wtt")), (name if name != "detached" else "", ""), (name, force))
+
+
+@check("live", "a worktree with a file called HEAD and a folder called like its branch says which commits are only here, and can be removed")
+def files_like_refs():
+    p = place("files_like_refs")
+    r = repo(p / "r")
+    w = worktree(r, "named")
+    write(w / "HEAD"), write(w / "refs/heads/named/x")
+    git(w, "add", "."), git(w, "commit", "-qm", "named")
+    c = git(w, "rev-parse", "--verify", "refs/heads/named")
+    same(kinds(answer(p, "remove", "named", code=1)), {"commits": [c]})
+    answer(p, "remove", "named", "--force")
+    same((w.exists(), [t["path"] for t in answer(p, "trash")["trash"]]), (False, [str(w)]))
+
+
 @check("live", "a commit with an old date in a worktree made just now does not make it look old to clean")
 def old_date():
     p = place("old_date")
@@ -591,3 +637,67 @@ exec /usr/bin/git "$@"
     doc = answer(p, "new", "x", code=1, cwd=r, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
     same(git(r, "rev-parse", "--verify", "-q", "refs/heads/x", ok=False), (p / "commit").read_text().strip())
     assert "the branch x stays" in doc["error"], doc
+
+
+@check("live", "a lock that somebody sets right before the removal sets its own stays, with its reason, and so does the worktree")
+def locked_meanwhile():
+    p = place("locked_meanwhile")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    before = files(w)
+    executable(p / "bin/git", f"""#!/bin/sh
+case "$*" in *" worktree lock --reason trash "*) /usr/bin/git -C '{r}' worktree lock --reason 'on a stick' '{w}';; esac
+exec /usr/bin/git "$@"
+""")
+    for force in ((), ("--force",)):
+        answer(p, "remove", "w", *force, code=1, env={"PATH": f"{p}/bin:{lib.ENV['PATH']}"})
+        same(kinds(listed(p)[str(w)]), {"locked": ["on a stick"]}, force)
+        same((files(w), trash(p)), (before, []), force)
+        git(r, "worktree", "unlock", w)
+
+
+@check("live", "a worktree that is reached through a link goes and comes back, and what lies beside it there stays, also at a purge")
+def behind_a_link():
+    p = place("behind_a_link")
+    for name in ("folder", "worktree"):
+        r, far = repo(p / name / "r"), p / name / "far"
+        write(far / "mine/x"), write(far / "loose")
+        link = r / ".github/worktrees"
+        if name == "folder":  # all worktrees lie elsewhere
+            link.parent.mkdir(), link.symlink_to(far)
+            w = worktree(r, "w")
+        else:  # somebody moved this one away and left a link
+            w = worktree(r, "w")
+            w.rename(far / "w"), w.symlink_to(far / "w")
+            link = w
+        write(w / "untracked")
+        before, beside = files(w), files(far / "mine")
+        t = answer(p / name, "remove", far / "w", "--force")["removed"]
+        assert not (far / "w").exists() and link.is_symlink(), name
+        same(answer(p / name, "restore", t["id"])["path"], str(far / "w"))
+        same((files(w), git(w, "branch", "--show-current")), (before, "w"), name)
+        t = answer(p / name, "remove", far / "w", "--force")["removed"]
+        same([x["id"] for x in answer(p / name, "trash", "--purge", "--days", "0")["purged"]], [t["id"]])
+        same((files(far / "mine"), (far / "loose").exists(), link.is_symlink()), (beside, True, True), name)
+
+
+@check("live", "a removal that was cut off before the move is never purged, however old it is")
+def cut_off_long_ago():
+    p = place("cut_off_long_ago")
+    r = repo(p / "r")
+    w = worktree(r, "w")
+    write(w / "untracked"), commit(w, "mine")
+    want, cut = whole(r, w), Cut(p)
+    calls = cut(p, "remove", "w", "--force")
+    answer(p, "restore", trash(p)[0]["id"])
+    cut(p, "remove", "w", "--force", at=next(i for i, c in enumerate(calls) if "worktree lock" in c) + 1, when="after")
+    f = r / ".git/worktrees/w/locked"
+    old = f.read_text()
+    f.write_text(re.sub(r'"time":\d+', f'"time":{int(time.time()) - 60 * 86400}', old))
+    assert f.read_text() != old and w.exists(), "the fixture"
+    # By itself at the end of another removal, by its age, and with everything else.
+    same(answer(p, "remove", worktree(r, "other"))["purged"], [])
+    same(answer(p, "trash", "--purge")["purged"], [])
+    assert str(w) not in [t["path"] for t in answer(p, "trash", "--purge", "--days", "0")["purged"]]
+    same(answer(p, "restore", "w")["path"], str(w))
+    back(want, r, w)

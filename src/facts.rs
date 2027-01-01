@@ -350,6 +350,11 @@ pub fn still_there(path: &Path, mut commits: Vec<String>) -> Option<Vec<String>>
     Some(text(&there).lines().map(str::to_string).collect())
 }
 
+/// Those that `only_here` names now.
+pub fn commits(repo: &Repo, tree: &Tree) -> Result<Vec<String>, String> {
+    only_here(repo, tree, state(repo, tree)).ok_or("git rev-list failed".into())
+}
+
 /// The commits that go when this worktree and its branch go: those of HEAD, of the branch, and of the refs that belong
 /// to the worktree alone, without those of another local branch, a tag or origin's main.
 fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
@@ -374,6 +379,7 @@ fn only_here(repo: &Repo, tree: &Tree, state: State) -> Option<Vec<String>> {
     }
     args.extend(["--branches".into(), "--tags".into()]);
     args.extend(refs.main.as_ref().filter(|m| m.on_origin).map(|m| format!("refs/remotes/origin/{}", m.name)));
+    args.push("--".into()); // else a file in the worktree that is called like a ref makes git refuse
     read(&mut git(dir, &args)).map(|o| text(&o).lines().map(str::to_string).collect())
 }
 

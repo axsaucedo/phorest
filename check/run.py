@@ -2,7 +2,8 @@
 """Runs the checks: python3 check/run.py [WORD]. With a word, only those whose name or sentence holds it. =NAME runs that one check here.
 
 Each check runs in a process of its own, and so in a folder of its own, JOBS at a time (8): most of their time is waiting. One that
-measures time runs alone at the end. So does one that was red beside the others, once more, and red there is red."""
+measures time runs alone at the end. So does one that was red beside the others, once more, and red there is red. TIMED=1 runs only those
+that measure time, and TIMED=0 all others: make test-all has them after the holdouts."""
 
 import importlib
 import os
@@ -52,6 +53,8 @@ if word.startswith("="):
 names = [c[2].__name__ for c in lib.CHECKS]
 assert len(set(names)) == len(names), "two checks with one name, and =NAME would run only the first"
 chosen = [c for c in lib.CHECKS if word in f"{c[2].__name__} {c[1]}".lower()]
+if "TIMED" in os.environ:
+    chosen = [c for c in chosen if (c[2].__name__ in ALONE) == (os.environ["TIMED"] == "1")]
 if not chosen:
     sys.exit(f"no check matches {word!r}")
 

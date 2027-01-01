@@ -46,7 +46,7 @@ Why: one rule without exceptions is simpler and safer than deleting caches at on
 
 `effects.rs` moves the folder to `worktree-trash/ID` in the common git folder and deletes the branch name. The worktree stays registered with git and locked, and the lock reason says how to put it back, so `git gc` keeps its index, commits and reflog. There is no state of our own.
 
-- The checks run again right before the move, and the look for programs and for files that are only here once more after it. If somebody came in or wrote something in between, the worktree goes back. With `--force` such a file is named with the others.
+- The checks run again right before the move, and the look for programs, for new commits and for files that are only here once more after it. If somebody came in, committed or wrote something in between, the worktree goes back. With `--force` such a file is named with the others, and a program or a commit still brings it back.
 - The branch is deleted only if it still points at the commit that was checked and no other worktree has it.
 - The reflog of the branch is copied into the git folder of the worktree first, since git deletes it with the branch and a restored branch would otherwise no longer count as finished.
 - The old path is kept relative to the repository, so a repository that was moved or copied restores into itself.
